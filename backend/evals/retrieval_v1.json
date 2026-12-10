@@ -1,0 +1,576 @@
+{
+  "_meta": {
+    "name": "retrieval_v1",
+    "version": "1.0.0",
+    "created": "2026-12-11",
+    "status": "已定稿（2026-12-11）：由 AI 起草并逐题核对，Mark 决定不做人工核对，直接采用",
+    "corpus_dir": "yuque_docs",
+    "doc_unit": "文件名（不含 .md）",
+    "metric": "Hit@5：前 5 个检索结果涉及的文档中，只要出现任一 expected_docs 即算命中",
+    "unanswerable": "type 为「无答案」的题，语料里没有答案，expected_docs 为空；M3 单独统计它们被检回了哪些文档，M4 用于检验 Agent 是否如实回答不知道",
+    "types": {
+      "直述": "问题直接使用笔记里的原词",
+      "换说法": "问题故意不用笔记里的原词，检验语义检索而不是关键词匹配",
+      "无答案": "语料里没有对应内容"
+    },
+    "note": "check_terms 是该题答案在期望文档里应当出现的词（不区分大小写），用于人工核对，以及 M3 之后可选的片段级校验；它不参与 Hit@5 计算",
+    "rule_hit": "只有标题、一句话带过或只有链接的文档不算命中：每道有答案的题，期望文档里必须有能回答该问题的正文（2026-12-11 已逐题核对）",
+    "note_thin": "「无答案」题分为两种：关键词在语料里完全不存在（q46-q49）；关键词出现过但没有任何正文（q25、q32、q50）。第二种用来检验系统能否分清“提到过”和“能回答”"
+  },
+  "questions": [
+    {
+      "id": "q01",
+      "type": "直述",
+      "question": "手写防抖函数怎么写？",
+      "expected_docs": [
+        "JS"
+      ],
+      "check_terms": [
+        "防抖"
+      ]
+    },
+    {
+      "id": "q02",
+      "type": "换说法",
+      "question": "一个按钮会被用户连续快速点击，我只希望在他停止点击之后再执行一次，该怎么实现？",
+      "expected_docs": [
+        "JS"
+      ],
+      "check_terms": [
+        "防抖"
+      ]
+    },
+    {
+      "id": "q03",
+      "type": "换说法",
+      "question": "同时发出多个请求，要等它们全部成功后再继续处理，怎么写？",
+      "expected_docs": [
+        "JS"
+      ],
+      "check_terms": [
+        "Promise.all"
+      ]
+    },
+    {
+      "id": "q04",
+      "type": "直述",
+      "question": "柯里化函数怎么实现？",
+      "expected_docs": [
+        "JS"
+      ],
+      "check_terms": [
+        "柯里化"
+      ]
+    },
+    {
+      "id": "q05",
+      "type": "换说法",
+      "question": "JavaScript 里为什么身份证号不建议直接用数字类型存储？",
+      "expected_docs": [
+        "JS"
+      ],
+      "check_terms": [
+        "精度",
+        "身份证"
+      ]
+    },
+    {
+      "id": "q06",
+      "type": "直述",
+      "question": "Proxy 相比 Object.defineProperty 好在哪里？",
+      "expected_docs": [
+        "JS"
+      ],
+      "check_terms": [
+        "defineProperty"
+      ]
+    },
+    {
+      "id": "q07",
+      "type": "直述",
+      "question": "for...in 和 for...of 有什么区别？",
+      "expected_docs": [
+        "JS"
+      ],
+      "check_terms": [
+        "for in和for of"
+      ]
+    },
+    {
+      "id": "q08",
+      "type": "换说法",
+      "question": "为什么定时器回调要等到当前代码里的同步任务都执行完才运行？",
+      "expected_docs": [
+        "JS"
+      ],
+      "check_terms": [
+        "事件循环"
+      ]
+    },
+    {
+      "id": "q09",
+      "type": "直述",
+      "question": "深拷贝和浅拷贝的区别是什么，深拷贝怎么实现？",
+      "expected_docs": [
+        "JS"
+      ],
+      "check_terms": [
+        "深拷贝"
+      ]
+    },
+    {
+      "id": "q10",
+      "type": "换说法",
+      "question": "两个不同域名之间发请求，为什么会被浏览器拦下来？",
+      "expected_docs": [
+        "浏览器&网络"
+      ],
+      "check_terms": [
+        "同源策略"
+      ]
+    },
+    {
+      "id": "q11",
+      "type": "换说法",
+      "question": "从浏览器地址栏输入网址到页面显示出来，中间经历了哪些步骤？",
+      "expected_docs": [
+        "浏览器&网络"
+      ],
+      "check_terms": [
+        "URL"
+      ]
+    },
+    {
+      "id": "q12",
+      "type": "直述",
+      "question": "强缓存和协商缓存有什么区别？",
+      "expected_docs": [
+        "浏览器&网络"
+      ],
+      "check_terms": [
+        "协商缓存"
+      ]
+    },
+    {
+      "id": "q13",
+      "type": "直述",
+      "question": "Cookie 的 SameSite 和 HttpOnly 属性分别起什么作用？",
+      "expected_docs": [
+        "浏览器&网络"
+      ],
+      "check_terms": [
+        "SameSite",
+        "HttpOnly"
+      ]
+    },
+    {
+      "id": "q14",
+      "type": "换说法",
+      "question": "存活时间很短的小对象，V8 把它们放在哪里，又是怎么回收的？",
+      "expected_docs": [
+        "浏览器&网络"
+      ],
+      "check_terms": [
+        "新生代",
+        "Scavenge"
+      ]
+    },
+    {
+      "id": "q15",
+      "type": "直述",
+      "question": "V8 引擎执行一段 JavaScript 代码的流程是怎样的？",
+      "expected_docs": [
+        "浏览器&网络"
+      ],
+      "check_terms": [
+        "字节码"
+      ]
+    },
+    {
+      "id": "q16",
+      "type": "直述",
+      "question": "HTTP/2 相比 HTTP/1.1 有哪些改进？",
+      "expected_docs": [
+        "浏览器&网络"
+      ],
+      "check_terms": [
+        "HTTP/2"
+      ]
+    },
+    {
+      "id": "q17",
+      "type": "直述",
+      "question": "XSS 和 CSRF 分别是什么，怎么防范？",
+      "expected_docs": [
+        "浏览器&网络"
+      ],
+      "check_terms": [
+        "XSS",
+        "CSRF"
+      ]
+    },
+    {
+      "id": "q18",
+      "type": "换说法",
+      "question": "往页面里引入一段外部脚本，怎样让它下载的时候不卡住 HTML 的解析？",
+      "expected_docs": [
+        "HTML"
+      ],
+      "check_terms": [
+        "defer",
+        "async"
+      ]
+    },
+    {
+      "id": "q19",
+      "type": "换说法",
+      "question": "修改一个元素的宽度，为什么可能让整个页面变卡？",
+      "expected_docs": [
+        "CSS"
+      ],
+      "check_terms": [
+        "重排"
+      ]
+    },
+    {
+      "id": "q20",
+      "type": "直述",
+      "question": "React Fiber 是什么，它解决了什么问题？",
+      "expected_docs": [
+        "React"
+      ],
+      "check_terms": [
+        "Fiber",
+        "可中断"
+      ]
+    },
+    {
+      "id": "q21",
+      "type": "直述",
+      "question": "为什么 React 的 hooks 不能写在条件语句里？",
+      "expected_docs": [
+        "React"
+      ],
+      "check_terms": [
+        "条件语句"
+      ]
+    },
+    {
+      "id": "q22",
+      "type": "直述",
+      "question": "webpack 和 vite 的主要区别是什么？",
+      "expected_docs": [
+        "工程化"
+      ],
+      "check_terms": [
+        "vite"
+      ]
+    },
+    {
+      "id": "q23",
+      "type": "直述",
+      "question": "Babel 的编译原理是怎样的？",
+      "expected_docs": [
+        "工程化"
+      ],
+      "check_terms": [
+        "AST",
+        "代码生成"
+      ]
+    },
+    {
+      "id": "q24",
+      "type": "直述",
+      "question": "什么是 AST（抽象语法树），它在工程化里有哪些用途？",
+      "expected_docs": [
+        "工程化"
+      ],
+      "check_terms": [
+        "AST"
+      ]
+    },
+    {
+      "id": "q25",
+      "type": "无答案",
+      "question": "monorepo 是什么，有什么优缺点？",
+      "expected_docs": [],
+      "check_terms": [
+        "monorepo"
+      ],
+      "note": "「monorepo」在《工程化》里只有一个空的章节标题，monorepo.md 只有一条外部链接，都没有正文"
+    },
+    {
+      "id": "q26",
+      "type": "直述",
+      "question": "埋点监控 SDK 怎么设计？",
+      "expected_docs": [
+        "工程化"
+      ],
+      "check_terms": [
+        "埋点"
+      ]
+    },
+    {
+      "id": "q27",
+      "type": "直述",
+      "question": "已经开启 tree shaking，打包结果里还是有用不到的依赖，可能是什么原因，怎么排查？",
+      "expected_docs": [
+        "性能优化"
+      ],
+      "check_terms": [
+        "sideEffect",
+        "tree shaking"
+      ]
+    },
+    {
+      "id": "q28",
+      "type": "直述",
+      "question": "webpack 里 thread-loader 为什么能加快构建速度？",
+      "expected_docs": [
+        "Webpack优化"
+      ],
+      "check_terms": [
+        "thread-loader"
+      ]
+    },
+    {
+      "id": "q29",
+      "type": "直述",
+      "question": "purgecss-webpack-plugin 在构建里起什么作用？",
+      "expected_docs": [
+        "Webpack优化"
+      ],
+      "check_terms": [
+        "purgecss"
+      ]
+    },
+    {
+      "id": "q30",
+      "type": "换说法",
+      "question": "Lighthouse 报告里的 LCP、FCP、CLS 分别衡量页面的哪一方面？",
+      "expected_docs": [
+        "性能优化"
+      ],
+      "check_terms": [
+        "LCP",
+        "FCP",
+        "CLS"
+      ]
+    },
+    {
+      "id": "q31",
+      "type": "换说法",
+      "question": "一个页面打开时白屏时间太长，可以从哪些方面优化？",
+      "expected_docs": [
+        "性能优化"
+      ],
+      "check_terms": [
+        "首屏"
+      ]
+    },
+    {
+      "id": "q32",
+      "type": "无答案",
+      "question": "一个列表有十万条数据，滚动的时候很卡，怎么处理？",
+      "expected_docs": [],
+      "check_terms": [
+        "虚拟列表"
+      ],
+      "note": "「虚拟列表」只在《面试》里被一句话带过（“其实他说用虚拟列表替换长列表”），没有讲怎么做"
+    },
+    {
+      "id": "q33",
+      "type": "直述",
+      "question": "手写 TypeScript 的 Pick、Omit 和 Partial？",
+      "expected_docs": [
+        "Typescript"
+      ],
+      "check_terms": [
+        "Pick",
+        "Omit",
+        "Partial"
+      ]
+    },
+    {
+      "id": "q34",
+      "type": "直述",
+      "question": "TypeScript 的模板字面量类型怎么用？",
+      "expected_docs": [
+        "Typescript"
+      ],
+      "check_terms": [
+        "Template Literal"
+      ]
+    },
+    {
+      "id": "q35",
+      "type": "换说法",
+      "question": "怎么判断一个链表里有没有成环？",
+      "expected_docs": [
+        "算法"
+      ],
+      "check_terms": [
+        "环形链表"
+      ]
+    },
+    {
+      "id": "q36",
+      "type": "直述",
+      "question": "有重复数字的升序数组怎么做二分查找？",
+      "expected_docs": [
+        "算法"
+      ],
+      "check_terms": [
+        "重复数字"
+      ]
+    },
+    {
+      "id": "q37",
+      "type": "直述",
+      "question": "qiankun 的主应用和子应用之间怎么通信？",
+      "expected_docs": [
+        "项目经历"
+      ],
+      "check_terms": [
+        "qiankun"
+      ]
+    },
+    {
+      "id": "q38",
+      "type": "直述",
+      "question": "vite 项目怎么接入 qiankun？",
+      "expected_docs": [
+        "项目经历"
+      ],
+      "check_terms": [
+        "vite-plugin-qiankun"
+      ]
+    },
+    {
+      "id": "q39",
+      "type": "直述",
+      "question": "微前端里的模块联邦是怎么用的？",
+      "expected_docs": [
+        "项目经历"
+      ],
+      "check_terms": [
+        "模块联邦"
+      ]
+    },
+    {
+      "id": "q40",
+      "type": "直述",
+      "question": "怎么用 Plop 生成代码模板？",
+      "expected_docs": [
+        "项目经历"
+      ],
+      "check_terms": [
+        "Plop"
+      ]
+    },
+    {
+      "id": "q41",
+      "type": "直述",
+      "question": "组件库在 vite 项目里做按需加载时，静态分析出了什么问题，最后怎么解决的？",
+      "expected_docs": [
+        "Gemini 总结的按需加载优化"
+      ],
+      "check_terms": [
+        "静态分析"
+      ]
+    },
+    {
+      "id": "q42",
+      "type": "直述",
+      "question": "Next.js 的 App Router 里 RootLayout 和 layout.tsx、page.tsx 分别是做什么的？",
+      "expected_docs": [
+        "Next.js"
+      ],
+      "check_terms": [
+        "RootLayout"
+      ]
+    },
+    {
+      "id": "q43",
+      "type": "直述",
+      "question": "Taro 小程序里怎么做全局报错上报？",
+      "expected_docs": [
+        "小程序&Taro"
+      ],
+      "check_terms": [
+        "getRealtimeLogManager"
+      ]
+    },
+    {
+      "id": "q44",
+      "type": "直述",
+      "question": "git pull --rebase 之后出现冲突，该怎么继续？",
+      "expected_docs": [
+        "Git"
+      ],
+      "check_terms": [
+        "rebase --continue"
+      ]
+    },
+    {
+      "id": "q45",
+      "type": "直述",
+      "question": "git 怎么批量删除分支？",
+      "expected_docs": [
+        "Git"
+      ],
+      "check_terms": [
+        "批量删除分支"
+      ]
+    },
+    {
+      "id": "q46",
+      "type": "无答案",
+      "question": "CSS 的 BFC 是什么，怎么触发？",
+      "expected_docs": [],
+      "check_terms": [
+        "BFC"
+      ]
+    },
+    {
+      "id": "q47",
+      "type": "无答案",
+      "question": "CSS 变量怎么定义和使用？",
+      "expected_docs": [],
+      "check_terms": [
+        "CSS变量",
+        ":root"
+      ]
+    },
+    {
+      "id": "q48",
+      "type": "无答案",
+      "question": "Redis 的缓存穿透和缓存雪崩分别指什么？",
+      "expected_docs": [],
+      "check_terms": [
+        "穿透",
+        "雪崩"
+      ]
+    },
+    {
+      "id": "q49",
+      "type": "无答案",
+      "question": "React Server Components 是什么？",
+      "expected_docs": [],
+      "check_terms": [
+        "Server Components"
+      ]
+    },
+    {
+      "id": "q50",
+      "type": "无答案",
+      "question": "前端单元测试用 Jest 还是 Vitest，怎么选？",
+      "expected_docs": [],
+      "check_terms": [
+        "Jest",
+        "Vitest"
+      ],
+      "note": "「jest」一词只在《项目经历》的文件路径和一个小标题里出现过，没有答案正文，属于难度较高的无答案题"
+    }
+  ]
+}
