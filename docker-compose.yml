@@ -1,0 +1,36 @@
+services:
+  db:
+    # 固定小版本号，保证每个人拉到的是同一个镜像
+    image: pgvector/pgvector:0.8.2-pg16
+    environment:
+      POSTGRES_USER: yuque
+      POSTGRES_PASSWORD: yuque
+      POSTGRES_DB: yuque_rag
+    # 本机 5432 已被占用，映射到 5433；只绑定本机回环地址，局域网访问不到
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U yuque -d yuque_rag"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql://yuque:yuque@db:5432/yuque_rag
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
