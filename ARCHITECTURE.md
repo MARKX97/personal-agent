@@ -133,7 +133,7 @@ personal-knowledge-agent/
 | 中文全文检索 | PostgreSQL 16 自带的全文检索没有中文分词能力，直接用于中文效果差 | M5 验证 zhparser、pg_jieba 或支持 BM25 的扩展（如 ParadeDB pg_search）后定方案 |
 | 混合检索中的 BM25 | pgvector 不提供 BM25，PostgreSQL 自带的排序也不是 BM25 | 同上，在 M5 用评估集对比后决定 |
 | Python 解释器 | 当前终端里的 `python3` 是 WorkBuddy 自带的解释器，不应被项目依赖 | 已解决：`backend/.python-version` 固定 3.12，项目使用 uv 管理的独立虚拟环境 |
-| Git 仓库 | 目录尚未 `git init` | 已解决：M0 已初始化仓库，并推送到 GitHub 公开仓库 `MARKX97/yuque_rag` |
+| Git 仓库 | 目录尚未 `git init` | 已解决：M0 已初始化仓库，并推送到 GitHub 公开仓库 `MARKX97/personal-agent`（原名 `yuque_rag`，2026-12-10 改名；定位是通过实现 Agent 掌握技术栈的用法，名称与简介不绑定语料来源） |
 | 语料入库 | `yuque_docs/` 是个人笔记，仓库为公开 | 已定：语料不进 git，已写入 `.gitignore`；每篇文档的版本由管道的 content hash 记录 |
 | 依赖下载 | 本机访问 pypi.org 超时 | 已解决：`backend/pyproject.toml` 把清华镜像设为默认源 |
 | 本机 5432 端口 | 已被本机另一个 PostgreSQL 占用 | 已解决：docker-compose 把数据库映射到本机 5433，应用和数据库都只绑定 127.0.0.1 |
