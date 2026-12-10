@@ -6,8 +6,12 @@
 
 把个人语雀知识库（前端和全栈学习笔记）做成可检索、可对话的 RAG Agent。单用户、本地运行的内部工具，没有登录和权限系统。
 
-- `PROJECT_SUMMARY.md`：项目宪法，所有已定决策。与它冲突时以它为准。
-- `ARCHITECTURE.md`：分层、目录、里程碑（M0–M8）、待定项。
+- `docs/PROJECT_SUMMARY.md`：项目宪法，所有已定决策。与它冲突时以它为准。
+- `docs/ARCHITECTURE.md`：分层、目录、里程碑（M0–M8，每个里程碑的步骤与门禁）、待定项。
+- `docs/HARNESS.md`：开发约定，与编码工具无关：协作规则、每个里程碑的循环、踩坑记录。动手前必读。
+- `docs/DECISIONS.md`：决策记录，每个方向性决定的理由和讨论过程。想知道"为什么这么定"时查它；有新决策时当场在这里追加。
+
+换用其他 AI 编码工具（Codex、Claude Code 等）时入口相同：本文件是统一入口，`CLAUDE.md` 只负责把本文件和 `docs/HARNESS.md` 导入 Claude Code。
 
 ## 常用命令（在仓库根目录执行）
 
@@ -25,7 +29,11 @@ make run          # 本地启动后端，地址 http://127.0.0.1:8000
 ## 目录职责
 
 ```
-yuque_docs/                 语雀导出的文档，唯一可信源，只读
+yuque_docs/                 语雀导出的笔记，可信源之一，只读
+project_docs/               GitHub 自建项目档案，可信源之二，脚本生成初稿 + 人工补写，不入 git
+HARNESS.md                  开发约定：协作规则、里程碑循环、踩坑记录（给所有 AI 编码工具）
+DECISIONS.md                决策记录：每个方向性决定的理由与讨论过程
+CLAUDE.md                   仅为 Claude Code 存在：导入 AGENTS.md 与 HARNESS.md
 backend/                    后端与 AI，同一个 Python 项目（uv 管理，Python 3.12）
   pyproject.toml            依赖和全部工具配置都在这一个文件里
   src/yuque_rag/
@@ -65,19 +73,21 @@ api → ai.agent → ai.retrieval → ai.pipeline → repo → domain
 ## 禁止事项
 
 - 不要修改 `yuque_docs/` 里的任何文件。
-- 不要自动 `git commit` 或 `git push`：完成并验证后汇报改动，等 Mark 下达指令。
+- 不要自动 `git commit` 或 `git push`：完成并验证后汇报改动，等 Mark 下达指令。提交前验证和提交信息的写法见 `docs/HARNESS.md` 第三节。
 - 不要删除文件或目录，除非是本次任务明确要删除的代码文件；其他删除必须先询问。
 - 不要绕过 `make check`，不要为了让检查通过而放宽检查规则。
-- 不要引入新的大型依赖，先在 `ARCHITECTURE.md` 记录理由。
+- 不要引入新的大型依赖，先在 `docs/ARCHITECTURE.md` 记录理由。
 
 ## 工作流程
 
-1. 开始前确认当前里程碑的范围，见 `ARCHITECTURE.md` 第五节。
+1. 开始前读 `docs/HARNESS.md`，确认当前里程碑的范围和"开始前需确认"的事项，见 `docs/ARCHITECTURE.md` 第五节。
 2. 实现后运行 `make check`；涉及数据库的改动再运行 `make smoke`。
 3. 汇报：改了哪些文件、检查结果、新概念的大白话解释。
-4. 有新决策时更新 `PROJECT_SUMMARY.md` 或 `ARCHITECTURE.md`。
+4. 有新决策时，当场在 `docs/DECISIONS.md` 追加条目，涉及架构的同步更新 `docs/ARCHITECTURE.md`；进度变化时更新下面的"当前进度"。
 
 ## 当前进度
 
 - M0 脚手架与最小 harness：已完成（`make check` 全绿，应用可连上数据库并启用 pgvector）。
-- 下一步 M1：数据管道 v1 与治理，开始前需先确定 embedding 模型。
+- 评估集：`backend/evals/retrieval_v1.json` 1.0.0 已定稿（50 题，指标 Hit@5）。
+- embedding 模型：通义 text-embedding-v4（阿里云百炼，1024 维），模型名、接口地址、密钥放在配置里。
+- 下一步 M1：数据管道 v1 与治理。

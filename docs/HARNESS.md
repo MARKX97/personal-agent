@@ -1,0 +1,68 @@
+# HARNESS.md — 开发约定（给所有 AI 编码工具）
+
+> 更新：2026-12-11
+> 本项目按 Harness Engineering 方式开发：Mark 设计约束并拍板，AI 写大部分代码，机器验证每一步。
+> 本文件写的是"在这个仓库里怎么干活"，与具体编码工具无关。
+> Harness 的定义、两层 harness 的组成、反馈速度见 `docs/ARCHITECTURE.md` 第一、二、四节。
+
+## 一、项目操作约定
+
+1. 要改动设计时读 `docs/ARCHITECTURE.md`；对某个决定有疑问时读 `docs/PROJECT_SUMMARY.md`（宪法，冲突时以它为准）和 `docs/DECISIONS.md`（每个决定的理由和讨论过程）。
+2. 首次配置环境时：`make install`，`cp backend/.env.example backend/.env`，`make db-up`，`make smoke`。
+3. 开始里程碑工作前，对照 `AGENTS.md` 的"当前进度"和 `docs/ARCHITECTURE.md` 第五节，确认范围及"开始前需确认"的事项。
+
+## 二、文档分工
+
+| 文件 | 作用 | 是否入 git |
+|---|---|---|
+| `docs/` | 项目级文档：宪法、架构、开发约定和决策日志 | 是 |
+| `docs/PROJECT_SUMMARY.md` | 宪法：所有已定决策 | 是 |
+| `docs/ARCHITECTURE.md` | 架构、工作顺序（每个里程碑的步骤与门禁）、待定项 | 是 |
+| `AGENTS.md` | 项目地图，所有 AI 编码工具的统一入口，控制在 100 行以内 | 是 |
+| `docs/HARNESS.md` | 本文件：开发约定 | 是 |
+| `CLAUDE.md` | 只为 Claude Code 存在：把 `AGENTS.md` 和本文件导入它的上下文，不重复写内容 | 是 |
+| `docs/DECISIONS.md` | 决策记录：每个方向性决策的内容、理由、讨论过程、代价、可逆性 | 是 |
+| `backend/.env` | 本机配置与密钥 | 否 |
+
+根目录只保留通用工具入口和开发入口（如 `AGENTS.md`、`CLAUDE.md`、`Makefile`）；项目说明、架构、Harness 约定和决策记录统一放在 `docs/`。仓库是事实源：每条结论都写进对应文档，不能只留在对话或某个工具的本地记忆里。
+
+## 三、协作规则
+
+1. **开始前确认范围**。每个里程碑开始前，AI 说明这一步做什么、不做什么、为什么这样做，并列出 `docs/ARCHITECTURE.md` 第五节中"开始前需确认"的事项。Mark 确认后才动手。
+2. **交付时讲解**。汇报改了哪些文件、检查结果，新概念用大白话解释。Mark 是前端工程师，后端和 Python 生态是正在补的部分，后端概念第一次出现时要说明它解决什么问题，并举例。术语表在 `docs/ARCHITECTURE.md` 附录，出现新术语时补进去。
+3. **不自动提交**。完成并验证后先汇报改动，等 Mark 明确指示才 `git commit`；`git push` 另行等 Mark 的明确指示。
+4. **提交前做一次全量验证**。平时不必每改一处就跑全部检查；收到 commit 或 push 的指示后，先跑一次 `make check`（涉及数据库的改动再跑 `make smoke`），全部通过后连同结果一起汇报，再提交。
+5. **提交信息的写法**。feat 和常规提交写一两句大致总结；只有 fix 类提交需要写清原因和影响范围。
+6. **删除先询问**。除了本次任务明确要删除的代码文件，任何文件或目录的删除都必须先问 Mark。
+7. **决策由 Mark 拍板，并当场记录**。方向性决策（选型、边界、流程、取舍）由 Mark 决定。拍板的那一刻就在 `docs/DECISIONS.md` 追加一条，写明决策、理由、讨论过程、代价和可逆性，格式和记录规则见该文件开头；涉及架构落地的，同时更新 `docs/ARCHITECTURE.md`。被推翻的决策不删除，原条目标注"已修订 → D-xxx"。AI 不自行增加流程门槛：2026-12-10 AI 曾自行加入"能讲清后才 commit"的门槛，被 Mark 删除。
+8. **评估集的定稿方式**。评估集由 AI 起草并逐题核对，Mark 不做人工逐题核对，直接采用定稿版本（2026-12-11 决定）。
+
+其余禁止事项见 `AGENTS.md`。
+
+## 四、每个里程碑的循环
+
+1. **确认范围**：AI 说明这一步做什么、不做什么，请 Mark 拍板待确认事项。
+2. **实现**：代码带类型注解和测试；行为变化先改测试。
+3. **机器验证**：`make check` 全绿；涉及数据库的改动再跑 `make smoke`；涉及检索的里程碑（M2–M5）还要跑评估。
+4. **讲解**：改了什么、检查结果、新概念是什么。
+5. **审查与提交**：Mark 审查并下达 commit 指令后才提交；push 另行等指示。
+6. **更新文档**：新决策已按第三节的规则记入 `docs/DECISIONS.md`，涉及架构的同步到 `docs/ARCHITECTURE.md`；进度变化时更新 `AGENTS.md` 的"当前进度"和 `docs/ARCHITECTURE.md` 第五节的"进度"。
+
+## 五、harness 怎么生长
+
+起步只建最小配置（见 `docs/ARCHITECTURE.md` 第四节）。同一种错误出现第二次，才把它固化成一条规则或一个检查；不预先搭建用不上的流程。
+
+固化时优先选可靠的手段，可靠性从高到低：类型检查 > lint > 测试 > git 钩子 > CI > 文档里写的约定。例如分层依赖不靠自觉遵守文档，而是由 import-linter 在 `make check` 中强制检查；M0 验证过，在 `domain` 层 import `api` 层会直接报错。
+
+## 六、踩坑记录
+
+开发中已经遇到过的问题。再遇到同类情况，按"处理"一栏的做法做。
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| mypy 严格模式对 `Settings` 的必填字段报 call-arg 错误 | mypy 默认不认识 pydantic 的字段声明方式 | `backend/pyproject.toml` 的 mypy 配置已启用 `pydantic.mypy` 插件，不要为了消掉报错去改类型注解 |
+| 测试中覆盖 FastAPI 依赖后行为不对 | `dependency_overrides` 要求提供"返回检查函数的函数"，而不是检查结果本身 | 参照 `backend/tests/test_health.py` 的写法 |
+| 本机有 `backend/.env` 后，"缺少 `DATABASE_URL` 应报错"的测试失败 | pydantic-settings 会自动读取当前目录的 `.env` | 测试中统一用 `Settings(_env_file=None)`，让测试结果只取决于测试里设置的环境变量 |
+| 终端里的 `python3` 不是项目的解释器 | 它是 WorkBuddy 自带的 Python，不属于项目 | 所有 Python 命令都通过 `uv run` 执行（`make` 目标已经这样处理） |
+
+环境方面的事实（依赖走清华镜像、数据库用本机 5433 端口、git 远程用 SSH 地址）记录在 `docs/ARCHITECTURE.md` 3.5 的待定项表。

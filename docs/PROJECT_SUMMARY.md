@@ -11,7 +11,7 @@
 - **用户**：自己用（内部工具，免掉认证/权限/多租户）
 - **语料**：语雀知识库真实数据（坚持不用假数据，因为要验证检索准确率）
 - **自主程度**：多步自主规划（ReAct 循环 + tool calls），本地操作先做只读 + 低风险写，危险操作必须人工确认
-- **开发方式**（2026-12-10 确认）：按 Harness Engineering 方式开发。Mark 设计约束并拍板决策，AI 写大部分代码，机器验证每一步；详细分工见 `ARCHITECTURE.md` 第一节
+- **开发方式**（2026-12-10 确认）：按 Harness Engineering 方式开发。Mark 设计约束并拍板决策，AI 写大部分代码，机器验证每一步；详细分工见 `docs/ARCHITECTURE.md` 第一节
 
 ## 二、技术栈（定稿）
 
@@ -21,7 +21,7 @@
 | LLM 接入 | LangChain | 能用框架就用框架，原理后面再补 |
 | Agent 编排 | LangGraph | 多步规划、状态管理、循环 |
 | 向量检索 | pgvector (PostgreSQL 16) | 一库搞定向量+全文+元数据；混合检索(向量+BM25+RRF)先用框架，之后自己写。注：PostgreSQL 16 自带全文检索不含中文分词和 BM25，具体方案在 M5 用评估集验证后确定 |
-| Embedding | 待定 | 语料是中文，模型必须支持中文；在 M1 确定后写入本表 |
+| Embedding | 通义 text-embedding-v4（阿里云百炼，1024 维） | 语料是中文，模型必须支持中文；接口兼容 OpenAI 格式。模型名、接口地址、密钥都放在配置里，便于 M3 用评估集实测后更换 |
 | LLM | DeepSeek / 通义（OpenAI 兼容 API） | 便宜够用 |
 | 前端 | React + Tailwind | 后置，最后接 |
 | 部署 | Docker Compose | 本地模拟服务化 |
@@ -54,11 +54,30 @@
 
 ### 语料现状（2026-12-10 20:30）
 
-**可信源（source of truth）已定：`yuque_docs/` 目录**（2026-12-10 用户确认，为终极版本）。数据管道只读该目录，其他目录不再作为数据来源。
+**可信源（source of truth）为两个目录的集合**（2026-12-11 用户确认，修订 2026-12-10 的"唯一可信源"）：
+
+1. `yuque_docs/`：语雀导出的笔记，手动导出后放入
+2. `project_docs/`：GitHub 自建项目档案，由 `scripts/sync_github.py` 拉取 GitHub 数据生成初稿，人工补写后定稿
+
+数据管道只读这两个目录。收录仓库（2026-12-11 用户确认）：
+
+| 项目 | 仓库 | 可见性 | 处理 |
+|---|---|---|---|
+| AI Software Planning Agent | `MARKX97/ai-software-planning-agent` | 公开 | 一篇档案 |
+| moto diary | `MARKX97/moto-diary-uniapp`（前端）+ `MARKX97/moto-diary-backend`（后端） | 私有 / 公开 | 一个项目两仓库，合并生成一篇档案 |
+| mom's spaghetti | `MARKX97/mom-spaghetti` | 私有 | 一篇档案 |
 
 已导出（20 篇）：全栈开发学习指南、HTML、CSS、JS、React、Typescript、浏览器&网络、Webpack优化、工程化、性能优化、Git、monorepo、Next.js、算法、小程序&Taro、Some Knowledge、面试、面试总结、项目经历、Gemini总结的按需加载优化
 
 **尚未导出**：装修、AI使用、Node、Mac前端环境配置、Target in 2023、Electron（用户正持续手动导出中，导出后放入 `yuque_docs/` 即可）。`yuque_docs/` 目前只是部分导出，全部导出完成后以该目录的实际篇数为准。
+
+### GitHub 项目语料（2026-12-11 定稿）
+
+1. **方案**：混合——`scripts/sync_github.py` 从 GitHub 拉取 README、描述、topics、语言构成生成档案初稿；人工补写"关键功能实现说明（每个项目 3-5 个）、应用场景、踩坑"。取舍依据见第六节决策记录
+2. **粒度**：写到"关键功能的实现"为止，不穷举源码级细节。判断标准："半年后我会向知识库问这个问题吗"；档案缺口由评估集反馈驱动补写
+3. **边界**：源码不入库；实时数据（star 数、最新 commit、issue 状态）不属于语料，将来如需实时查询作为 M8 之后的可选扩展（GitHub MCP 或 API），另立决策
+4. **同步机制**：gh CLI 调 GitHub API（2026-12-11 已验证 API 连通、token 可读私有仓库；git 走 HTTPS 不通不影响 API 调用）；重跑按 hash 幂等更新，复用既有治理规则
+5. **隐私**：`project_docs/` 含私有仓库内容，不入 git（已写入 `.gitignore`），与 `yuque_docs/` 同等对待
 
 ### 文档数据治理（2026-12-10 定稿）
 
@@ -75,10 +94,10 @@
 
 ## 五、工作顺序（2026-12-10 用户确认）
 
-共九个里程碑，按顺序执行。每个里程碑的完成标准见 `ARCHITECTURE.md` 第五节。
+共九个里程碑，按顺序执行。每个里程碑的完成标准见 `docs/ARCHITECTURE.md` 第五节。
 
 1. **M0 脚手架与最小 harness**：`git init`、uv 项目、类型检查、代码规范、分层依赖检查、测试的配置，`Makefile`（`make check` 一条命令跑完全部检查），Docker Compose（PostgreSQL 16 + pgvector），FastAPI 骨架，`AGENTS.md`
-2. **M1 数据管道 v1 与治理**：读取 yuque_docs/*.md → hash 登记 → 质量校验 → chunk 切块（按标题层级）→ embedding → 幂等入库；确定 embedding 模型
+2. **M1 数据管道 v1 与治理**：读取 yuque_docs/ 与 project_docs/ → hash 登记（带 source_type）→ 质量校验 → chunk 切块（按标题层级）→ embedding（通义 text-embedding-v4）→ 幂等入库；`scripts/sync_github.py` 生成 GitHub 档案初稿，人工补写后入库
 3. **M2 检索 v1**：pgvector 相似度检索 → 拼提示词 → LLM 带证据回答（citation）
 4. **M3 评估集与检索评估**：评估集已定稿（`backend/evals/retrieval_v1.json`，50 题，由 AI 起草并逐题核对，Mark 决定不做人工核对），脚本计算检索命中率，得到基线（这是用户的核心验收标准）
 5. **M4 Agent v1**：LangGraph 编排 + tool calls（检索工具、笔记列表工具、读指定段落工具），ReAct 循环
@@ -89,18 +108,9 @@
 
 补齐剩余语料与 M0 并行进行，由用户手动导出后放入 `yuque_docs/`。
 
-## 六、关键决策记录（面试可讲的故事）
+## 六、关键决策记录
 
-- 为什么不用假数据：验证不了检索准确率，RAG 项目核心验收标准失效
-- 为什么 yuque_docs/ 定为唯一可信源（2026-12-10）：语雀是笔记的写作源头，导出即终极版本；消灭 corpus/ 与 yuque_docs/ 双源漂移风险
-- 数据治理方案见"文档数据治理"小节：hash 查重 + 增量幂等 + chunk 血缘元数据，是检索准确率验证和 citation 可信的底座
-- 语料篇数以语雀知识库为准（2026-12-10 用户确认），不按本地已导出的篇数推算
-- 为什么按 Harness Engineering 开发（2026-12-10）：人设计约束，AI 写代码，机器验证。约束固化成类型检查、lint、测试，而不是只写在提示词里
-- 为什么评估前移到 Agent 之前（2026-12-10 用户确认）：评估集相当于这个项目的测试，反馈回路要尽早建立；检索命中率不用等 Agent 做完就能测量
-- 为什么检查工具放进 M0（2026-12-10 用户确认）：后面每个里程碑都靠它们自动验证是否达标
-- 为什么本地操作工具排在最后（2026-12-10 用户确认）：先保证问答和检索准确，再做会改动本地文件的功能
-- 代码包名定为 `yuque_rag`，项目名与包目录同名
-- 为什么 pgvector 而非独立向量库：少一套系统、元数据同库、个人规模够用
-- 为什么模块化单体而非微服务：单人开发，微服务徒增复杂度；但边界按可拆设计
-- 为什么框架优先（LangChain/LangGraph）：先跑通建立全局感，再回头拆原理
-- 浏览器抓取全过程：一个真实案例，说明"让 agent 操作浏览器"的工程边界在哪里
+所有决策及其理由统一写在仓库根目录的 `docs/DECISIONS.md`，按编号排列，每条包含决策内容、理由、讨论过程、放弃的备选方案、代价和可逆性。本节不再重复这些内容。
+
+1. 想知道"为什么这么定"，查 `docs/DECISIONS.md` 的索引表。
+2. 有新决策时，当场在 `docs/DECISIONS.md` 追加条目；涉及架构落地的，同时更新 `docs/ARCHITECTURE.md`。

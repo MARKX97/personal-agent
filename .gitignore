@@ -18,6 +18,9 @@ htmlcov/
 # 语料：个人笔记，不进公开仓库
 yuque_docs/
 
+# 语料：GitHub 项目档案（含私有仓库内容），不进公开仓库
+project_docs/
+
 # 前端
 node_modules/
 dist/
