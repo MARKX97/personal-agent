@@ -61,13 +61,13 @@
 依赖只能单向向下，上层可以 import 下层，下层不能 import 上层。括号内为代码所在目录。
 
 ```
-api        FastAPI 路由（HTTP 入口）                 backend/src/yuque_rag/api/
-ai.agent   LangGraph 状态机、工具定义、提示词         backend/src/yuque_rag/ai/agent/
-ai.retrieval  向量/混合检索、融合、重排、引用组装      backend/src/yuque_rag/ai/retrieval/
-ai.pipeline   同步、质量校验、切块、embedding、入库    backend/src/yuque_rag/ai/pipeline/
-repo       documents / chunks 表的数据访问（SQL）、表结构迁移   backend/src/yuque_rag/repo/
-domain     纯数据类型：Document、Chunk、SearchResult   backend/src/yuque_rag/domain/
-config     配置读取                                   backend/src/yuque_rag/config.py
+api        FastAPI 路由（HTTP 入口）                 backend/src/knowledge_assistant/api/
+ai.agent   LangGraph 状态机、工具定义、提示词         backend/src/knowledge_assistant/ai/agent/
+ai.retrieval  向量/混合检索、融合、重排、引用组装      backend/src/knowledge_assistant/ai/retrieval/
+ai.pipeline   同步、质量校验、切块、embedding、入库    backend/src/knowledge_assistant/ai/pipeline/
+repo       documents / chunks 表的数据访问（SQL）、表结构迁移   backend/src/knowledge_assistant/repo/
+domain     纯数据类型：Document、Chunk、SearchResult   backend/src/knowledge_assistant/domain/
+config     配置读取                                   backend/src/knowledge_assistant/config.py
 ```
 
 `ai` 内部同样只能向下依赖：agent → retrieval → pipeline。
@@ -87,9 +87,9 @@ personal-knowledge-agent/
 ├── docker-compose.yml          PostgreSQL(pgvector) + 应用
 ├── Makefile                    统一命令入口
 ├── backend/                    后端与 AI：一个 Python 项目
-│   ├── pyproject.toml          依赖与工具配置（uv 管理），项目名 yuque_rag
+│   ├── pyproject.toml          依赖与工具配置（uv 管理），项目名 knowledge_assistant
 │   ├── Dockerfile
-│   ├── src/yuque_rag/          代码包
+│   ├── src/knowledge_assistant/ 代码包
 │   │   ├── config.py           配置
 │   │   ├── api/                后端：FastAPI 路由（HTTP 入口）
 │   │   ├── observability/      后端：运行记录、token 与成本统计
@@ -114,10 +114,10 @@ personal-knowledge-agent/
 
 | 表 | 字段 |
 |---|---|
-| `documents` | `doc_id` PK、`title`、`source_path`、`source_type`（yuque / github）、`content_hash`、`version`、`synced_at` |
+| `documents` | `doc_id` PK、`title`、`source_path`、`source_type`（yuque / github）、`content_hash`、`version`、`embedding_model`、`embedding_dimensions`、`image_ocr_hash`、`synced_at` |
 | `chunks` | `chunk_id` PK、`doc_id` FK、`chunk_index`、`heading_path`、`content`、`content_hash`、`embedding vector(N)` |
 
-治理规则：文件级 hash 查重；字符数少于 200 的文档不入库；编码必须为 UTF-8；hash 未变则跳过，变了则 `version` 加 1 并重建该文档的 chunk。`source_type` 标记文档来自语雀笔记还是 GitHub 项目档案，用于回答时标注引用来源、支持按来源过滤。
+治理规则：文件级 hash 查重；字符数少于 200 的文档不入库；编码必须为 UTF-8；hash 未变且 embedding 模型与维度未变则跳过；内容变化时 `version` 加 1，模型变化时重建 chunk 但不改变源文档版本。向量维度变化前必须重建 `chunks` 向量列。曾入库的文件变成不合格文档时，删除其旧索引，避免检索到过期内容。`source_type` 标记文档来自语雀笔记还是 GitHub 项目档案，用于回答时标注引用来源、支持按来源过滤。
 
 ### 3.4 主链路
 
@@ -134,7 +134,7 @@ personal-knowledge-agent/
 | Python 解释器 | 当前终端里的 `python3` 是 WorkBuddy 自带的解释器，不应被项目依赖 | 已解决：`backend/.python-version` 固定 3.12，项目使用 uv 管理的独立虚拟环境 |
 | Git 仓库 | 目录尚未 `git init` | 已解决：M0 已初始化仓库，并推送到 GitHub 公开仓库 `MARKX97/personal-agent`（原名 `yuque_rag`，2026-12-10 改名；定位是通过实现 Agent 掌握技术栈的用法，名称与简介不绑定语料来源） |
 | 语料入库 | `yuque_docs/` 是个人笔记，仓库为公开 | 已定：语料不进 git，已写入 `.gitignore`；每篇文档的版本由管道的 content hash 记录 |
-| GitHub 语料同步 | 三个项目四个仓库（两私两公），档案含私有仓库内容 | 已定：`scripts/sync_github.py` 走 gh CLI 调 API（2026-12-11 实测连通，token 可读私有仓库）；`project_docs/` 不入 git；M1 实现 |
+| GitHub 语料同步 | 三个项目四个仓库（两私两公），档案含私有仓库内容 | 已定：`scripts/sync_github.py` 走 gh CLI 调 API，私有仓库要求当前 gh 账号有读取权限；已有档案不会被覆盖；`project_docs/` 不入 git。本次私有项目档案的实现细节以本地克隆核对；M1 实现 |
 | 依赖下载 | 本机访问 pypi.org 超时 | 已解决：`backend/pyproject.toml` 把清华镜像设为默认源 |
 | 本机 5432 端口 | 已被本机另一个 PostgreSQL 占用 | 已解决：docker-compose 把数据库映射到本机 5433，应用和数据库都只绑定 127.0.0.1 |
 | git 提交身份 | 本机没有配置全局 `user.name` 和 `user.email` | 已解决：身份只配在本仓库的本地配置里，不影响其他项目 |
@@ -162,7 +162,7 @@ personal-knowledge-agent/
 | 里程碑 | 目标 | 门禁（机器可验证的完成标准） | 预估难度与主要原因 | 状态 |
 |---|---|---|---|---|
 | **M0** 脚手架与最小 harness | `git init`，`backend/` 下的 uv 项目、ruff/mypy/import-linter/pytest 配置，根目录的 `Makefile`、`docker-compose.yml`、`AGENTS.md`，FastAPI 骨架 | `make check` 全绿；`docker compose up` 后应用能连上数据库并启用 pgvector 扩展 | 低：工具链和服务骨架，范围明确，机器检查反馈快。 | **已完成（2026-12-10）**：`make check` 全绿；`/health` 能反映数据库和 pgvector 状态 |
-| **M1** 数据管道 v1 与治理 | 读取 `yuque_docs/` 与 `project_docs/`，hash 登记（带 source_type）、质量校验、按标题层级切块、调用通义 text-embedding-v4 生成向量、幂等入库；`scripts/sync_github.py` 生成 GitHub 档案初稿（人工补写后入库） | 切块器单元测试通过；同一批文件连续跑两次，行数不变；修改一个文件后只有该文档 `version` 加 1；`monorepo.md` 被最小长度规则拦下  | 高：跨文件治理、切块、外部 embedding API、数据库幂等更新，需同时处理失败与重复运行。 | 未开始 |
+| **M1** 数据管道 v1 与治理 | 读取 `yuque_docs/` 与 `project_docs/`，hash 登记（带 source_type）、质量校验、图片 OCR、按标题层级切块、调用通义 text-embedding-v4 生成向量、幂等入库；`scripts/sync_github.py` 生成 GitHub 档案初稿并完成人工补写 | 切块器、图片 OCR 单元测试通过；同一批文件连续跑两次，行数不变；修改一个文件后只有该文档 `version` 加 1；`monorepo.md` 被最小长度规则拦下 | 高：跨文件治理、切块、OCR 与外部 embedding API、数据库幂等更新，需同时处理失败与重复运行。 | **已完成**：22 篇文档（19 yuque、3 github）、818 个 chunk 已入库；14 篇文档含 OCR，共 118 个 OCR chunk；3 份项目档案已补充实现、场景和工程经验 |
 | **M2** 检索 v1 | 向量相似度检索，拼装证据，模型带引用回答 | 检索单元测试通过；引用校验器测试通过（伪造的编号必须被拒绝）  | 中高：要串起向量检索、模型回答和可验证引用，涉及数据库与模型接口边界。 | 未开始 |
 | **M3** 评估集与检索评估 | 评估集已定稿（`backend/evals/retrieval_v1.json`，50 题）；编写脚本计算命中率 | 评估脚本可重复运行并输出报告；得到 v1 的基线命中率  | 低：评估规则已定，主要是脚本、统计和可重复报告；依赖 M2 可用。 | 未开始 |
 | **M4** Agent v1 | LangGraph 状态机、三个只读工具、ReAct 循环、步数上限、重试、运行记录 | Agent 端到端测试通过；工具调用记录完整；评估集上 Agent 实际检索的命中率不低于 M3 基线  | 高：多步状态流、工具调用、重试和运行记录相互影响，端到端验证复杂。 | 未开始 |
@@ -187,13 +187,15 @@ personal-knowledge-agent/
   2. 表结构：在 `repo/` 建 `documents`、`chunks` 两张表（字段见 3.3），列类型用到 pgvector 的向量类型。
   3. GitHub 档案初稿：`backend/scripts/sync_github.py` 通过 gh CLI 读取各仓库的 README、描述、topics、语言构成，在 `project_docs/` 下生成档案初稿；随后由 Mark 人工补写"关键功能实现、应用场景、踩坑"。这一步与第 4–7 步互不依赖，可以并行，补写完成后重跑管道即可。
   4. 登记与质量校验（`ai/pipeline/`）：遍历两个可信源目录，标记来源类型（yuque 或 github），计算每个文件的 content hash。文件级 hash 与已有文档重复、字符数少于 200、编码不是 UTF-8 的文件不入库，并输出被拦下的文件和原因。
-  5. 切块：按标题层级切分，每个 chunk 记录所属文档、在文档内的序号、标题路径（`heading_path`）。
-  6. 生成向量：调用通义 text-embedding-v4（OpenAI 兼容接口），把每个 chunk 转成 1024 维向量。
-  7. 入库（`repo/`）：与库中同路径文档的 hash 相同则跳过；新文档直接写入；hash 有变化则该文档 `version` 加 1 并重建它的 chunk。
-  8. 测试：切块器、质量校验的单元测试；需要连接数据库的入库测试，覆盖"同一批文件连跑两次"和"修改一个文件"两种情况。
-- **门禁**：切块器单元测试通过；同一批文件连续跑两次，两张表的行数不变；修改一个文件后只有该文档的 `version` 加 1；`monorepo.md` 被最小长度规则拦下。
-- **不做**：不接对话模型，不做检索（M2）；不修改 `yuque_docs/` 和 `project_docs/` 里的文件；同一内容出现在多篇笔记里不做去重。
-- **开始前需确认**：管道的运行方式（独立脚本还是 `make` 目标）；入库测试怎样连接数据库。
+  5. 图片文字提取：Markdown 图片链接保留；对 HTTPS 的语雀 CDN 图片调用本地 Tesseract（简体中文 + 英文）做 OCR，识别文字附在原图片引用后并带图片链接。图片下载或 OCR 单项失败时记录原因，不阻断文档入库；图片 OCR 文本随文档 chunk 一起向量化。`make ingest` 在 Docker 容器中运行 OCR，不要求本机安装 Tesseract；Docker 镜像包含运行时和 `chi_sim` 语言数据。
+  6. 切块：按标题层级切分，每个 chunk 记录所属文档、在文档内的序号、标题路径（`heading_path`）；单个 chunk 最多 1200 字符，超长段落继续切分。
+  7. 生成向量：调用通义 text-embedding-v4（OpenAI 兼容接口），把每个 chunk 转成 1024 维向量。
+  8. 入库（`repo/`）：同路径文档的内容 hash 和 embedding 配置都未变、且 OCR 结果已登记则跳过；内容 hash 变化时 `version` 加 1，embedding 配置或首次 OCR 变化时重建 chunk 但保持 `version`；每篇文档单独提交；之前入库的文件变为不合格时删除它的旧索引。
+  9. 运行方式：`make ingest` 通过 Docker 扫描两个只读挂载的语料目录并入库；`make sync-github` 单独生成 GitHub 档案初稿，已有档案不会被覆盖。
+  10. 测试：切块器、质量校验、图片 OCR 的单元测试；入库幂等性用本机 `.env` 中的 `DATABASE_URL` 验证，覆盖"同一批文件连跑两次"和"修改一个文件"两种情况。
+- **门禁**：切块器、质量校验单元测试通过；同一批文件连续跑两次，两张表的行数不变；修改一个文件后只有该文档的 `version` 加 1；`monorepo.md` 被最小长度规则拦下。
+- **不做**：不接对话模型，不做检索（M2）；入库脚本不修改 `yuque_docs/` 和 `project_docs/` 的源文件，但 `project_docs/` 档案允许人工补写；同一内容出现在多篇笔记里不做去重。
+- **开始前需确认**：已确定采用 `make ingest` 作为管道统一入口，集成验证连接 `.env` 中 `DATABASE_URL` 指向的本机 PostgreSQL。
 
 ### 5.4 M2 检索 v1
 

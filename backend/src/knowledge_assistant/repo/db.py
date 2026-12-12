@@ -4,8 +4,8 @@ from typing import Any
 
 import psycopg
 
-from yuque_rag.domain.health import HealthStatus
-from yuque_rag.repo.schema import VECTOR_EXTENSION, ensure_extensions
+from knowledge_assistant.domain.health import HealthStatus
+from knowledge_assistant.repo.schema import VECTOR_EXTENSION, ensure_extensions
 
 CONNECT_TIMEOUT_SECONDS = 3
 

@@ -2,11 +2,11 @@
 
 把个人笔记和项目档案整理成可检索、可对话的知识库 Agent。项目采用 FastAPI、Python 3.12、PostgreSQL/pgvector；后续计划加入 LangGraph Agent 和 React 聊天界面。
 
-> 当前处于 M1 数据管道开发前。M0 脚手架已完成；检索、问答和 Web 界面尚未实现。
+> M1 数据管道已实现，22 篇文档已完成向量入库并通过幂等验收。检索、问答和 Web 界面尚未实现。
 
 ## 项目结构
 
-- `backend/`：Python 后端与 AI 代码，采用 `src/yuque_rag/` 布局。
+- `backend/`：Python 后端与 AI 代码，采用 `src/knowledge_assistant/` 布局。
 - `docs/`：项目决策、架构、里程碑和开发约定。
 - `yuque_docs/`、`project_docs/`：本地语料目录，不提交到仓库。
 - `Makefile`：依赖安装、检查和本地运行入口。

@@ -8,6 +8,11 @@ class Settings(BaseSettings):
 
     database_url: str
     log_level: str = "INFO"
+    embedding_api_key: str = ""
+    embedding_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    embedding_model: str = "text-embedding-v4"
+    embedding_dimensions: int = 1024
+    ocr_languages: str = "chi_sim+eng"
 
     model_config = SettingsConfigDict(
         env_file=".env",

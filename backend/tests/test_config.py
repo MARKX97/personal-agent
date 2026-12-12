@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from yuque_rag.config import Settings
+from knowledge_assistant.config import Settings
 
 # _env_file=None：不读取 backend/.env，保证测试结果只取决于这里设置的环境变量
 
@@ -11,6 +11,8 @@ def test_settings_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None
     settings = Settings(_env_file=None)
     assert settings.database_url == "postgresql://u:p@db:5432/yuque_rag"
     assert settings.log_level == "INFO"
+    assert settings.embedding_model == "text-embedding-v4"
+    assert settings.embedding_dimensions == 1024
 
 
 def test_settings_log_level_override(monkeypatch: pytest.MonkeyPatch) -> None:

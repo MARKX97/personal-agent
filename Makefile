@@ -2,7 +2,7 @@
 
 UV := uv --directory backend
 
-.PHONY: install check fmt-check lint type layers test run smoke db-up db-down
+.PHONY: install check fmt-check lint type layers test run smoke db-up db-down ingest sync-github
 
 # 安装依赖（按 uv.lock 锁定的版本）
 install:
@@ -30,11 +30,23 @@ test:
 
 # 本地启动后端（需先 make db-up，并在 backend/.env 配置 DATABASE_URL）
 run:
-	$(UV) run uvicorn yuque_rag.api.app:app --reload --port 8000
+	$(UV) run uvicorn knowledge_assistant.api.app:app --reload --port 8000
 
 # 数据库连通性检查：可用且 pgvector 已启用时退出码为 0
 smoke:
 	$(UV) run python scripts/check_db.py
+
+# M1：同步 GitHub 档案初稿并入库（需配置 gh 与 embedding key）
+ingest:
+	docker compose build app
+	docker compose run --rm --no-deps \
+		--workdir "$(CURDIR)/backend" \
+		-v "$(CURDIR):$(CURDIR):ro" \
+		-e PYTHONPATH="$(CURDIR)/backend/src" \
+		app /app/.venv/bin/python scripts/ingest.py
+
+sync-github:
+	$(UV) run python scripts/sync_github.py
 
 # 启动 / 停止 docker-compose 中的服务
 db-up:

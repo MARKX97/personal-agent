@@ -1,7 +1,7 @@
 [project]
-name = "yuque_rag"
+name = "knowledge_assistant"
 version = "0.0.0"
-description = "个人语雀知识库 RAG Agent"
+description = "个人知识库 RAG Agent"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
@@ -30,7 +30,7 @@ url = "https://pypi.tuna.tsinghua.edu.cn/simple"
 default = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/yuque_rag"]
+packages = ["src/knowledge_assistant"]
 
 [tool.ruff]
 line-length = 100
@@ -47,18 +47,18 @@ files = ["src", "tests", "scripts"]
 plugins = ["pydantic.mypy"]
 
 [tool.importlinter]
-root_package = "yuque_rag"
+root_package = "knowledge_assistant"
 
 [[tool.importlinter.contracts]]
 name = "分层依赖只能向下"
 type = "layers"
 layers = [
-    "yuque_rag.api",
-    "yuque_rag.ai.agent",
-    "yuque_rag.ai.retrieval",
-    "yuque_rag.ai.pipeline",
-    "yuque_rag.repo",
-    "yuque_rag.domain",
+    "knowledge_assistant.api",
+    "knowledge_assistant.ai.agent",
+    "knowledge_assistant.ai.retrieval",
+    "knowledge_assistant.ai.pipeline",
+    "knowledge_assistant.repo",
+    "knowledge_assistant.domain",
 ]
 
 [tool.pytest.ini_options]

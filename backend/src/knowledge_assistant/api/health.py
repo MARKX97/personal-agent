@@ -5,9 +5,9 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel
 
-from yuque_rag.config import Settings
-from yuque_rag.domain.health import HealthChecker
-from yuque_rag.repo.db import check_database
+from knowledge_assistant.config import Settings
+from knowledge_assistant.domain.health import HealthChecker
+from knowledge_assistant.repo.db import check_database
 
 router = APIRouter(tags=["health"])
 

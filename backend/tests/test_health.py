@@ -5,10 +5,10 @@ from contextlib import contextmanager
 
 from fastapi.testclient import TestClient
 
-from yuque_rag.api.app import create_app
-from yuque_rag.api.health import get_health_checker
-from yuque_rag.domain.health import HealthStatus
-from yuque_rag.repo.db import check_database
+from knowledge_assistant.api.app import create_app
+from knowledge_assistant.api.health import get_health_checker
+from knowledge_assistant.domain.health import HealthStatus
+from knowledge_assistant.repo.db import check_database
 
 
 @contextmanager
