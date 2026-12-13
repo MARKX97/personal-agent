@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     embedding_model: str = "text-embedding-v4"
     embedding_dimensions: int = 1024
     ocr_languages: str = "chi_sim+eng"
+    chat_api_key: str = ""
+    chat_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    chat_model: str = "qwen3.8-flash"
+    retrieval_top_k: int = 5
 
     model_config = SettingsConfigDict(
         env_file=".env",

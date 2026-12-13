@@ -13,6 +13,8 @@ def test_settings_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.log_level == "INFO"
     assert settings.embedding_model == "text-embedding-v4"
     assert settings.embedding_dimensions == 1024
+    assert settings.chat_base_url == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    assert settings.chat_model == "qwen3.8-flash"
 
 
 def test_settings_log_level_override(monkeypatch: pytest.MonkeyPatch) -> None:

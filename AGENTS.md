@@ -81,9 +81,10 @@ api → ai.agent → ai.retrieval → ai.pipeline → repo → domain
 ## 工作流程
 
 1. 开始前读 `docs/HARNESS.md`，确认当前里程碑的范围和"开始前需确认"的事项，见 `docs/ARCHITECTURE.md` 第五节。
-2. 实现后运行 `make check`；涉及数据库的改动再运行 `make smoke`。
-3. 汇报：改了哪些文件、检查结果、新概念的大白话解释。
-4. 有新方向性决策时，调用 `decision-log` 技能记录；涉及架构的同步更新 `docs/ARCHITECTURE.md`；进度变化时更新下面的"当前进度"。
+2. **先更新文档，再改代码**：先同步受本次改动影响的项目文档和配置说明；方向性决策当场记录到 `docs/DECISIONS.md`，涉及架构的同步更新 `docs/ARCHITECTURE.md`。文档更新后再实现代码，完成时核对文档与实现一致。
+3. 实现后运行 `make check`；涉及数据库的改动再运行 `make smoke`。
+4. 汇报：改了哪些文件、检查结果、新概念的大白话解释。
+5. 进度变化时更新本文件下面的"当前进度"。
 
 ## 当前进度
 
@@ -91,3 +92,4 @@ api → ai.agent → ai.retrieval → ai.pipeline → repo → domain
 - 评估集：`backend/evals/retrieval_v1.json` 1.0.0 已定稿（50 题，指标 Hit@5）。
 - embedding 模型：通义 text-embedding-v4（阿里云百炼，1024 维），模型名、接口地址、密钥放在配置里。
 - M1 数据管道 v1 与治理：已完成；22 篇文档、818 个 chunk 已入库（19 yuque、3 github），其中 14 篇含图片 OCR、118 个 OCR chunk；3 份 GitHub 项目档案已补充实现、场景和工程经验。
+- M2 检索 v1：已完成；向量检索、证据组装、百炼 Qwen3.8 Flash 问答与引用校验已实现；测试和数据库 smoke 通过；50 题评估 Hit@5 为 42/43（97.7%），7 道无答案题共检回 17 篇文档；真实问答 smoke 中，q01 带有效引用回答，q46 因证据不足正确拒答。
