@@ -2,7 +2,7 @@
 
 UV := uv --directory backend
 
-.PHONY: install check fmt-check lint type layers test run smoke db-up db-down ingest sync-github
+.PHONY: install check fmt-check lint type layers test run smoke db-up db-down ingest sync-github eval-retrieval
 
 # 安装依赖（按 uv.lock 锁定的版本）
 install:
@@ -47,6 +47,10 @@ ingest:
 
 sync-github:
 	$(UV) run python scripts/sync_github.py
+
+# M3：按定稿评估集计算检索 Hit@5（需 backend/.env、数据库及 embedding API）
+eval-retrieval:
+	$(UV) run python scripts/evaluate_retrieval.py
 
 # 启动 / 停止 docker-compose 中的服务
 db-up:

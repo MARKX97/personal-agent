@@ -93,3 +93,4 @@ api → ai.agent → ai.retrieval → ai.pipeline → repo → domain
 - embedding 模型：通义 text-embedding-v4（阿里云百炼，1024 维），模型名、接口地址、密钥放在配置里。
 - M1 数据管道 v1 与治理：已完成；22 篇文档、818 个 chunk 已入库（19 yuque、3 github），其中 14 篇含图片 OCR、118 个 OCR chunk；3 份 GitHub 项目档案已补充实现、场景和工程经验。
 - M2 检索 v1：已完成；向量检索、证据组装、百炼 Qwen3.8 Flash 问答与引用校验已实现；测试和数据库 smoke 通过；50 题评估 Hit@5 为 42/43（97.7%），7 道无答案题共检回 17 篇文档；真实问答 smoke 中，q01 带有效引用回答，q46 因证据不足正确拒答。
+- M3 评估集与检索评估：已完成；`make eval-retrieval` 可重复输出报告；Hit@5 基线 42/43（97.7%），直述 30/31、换说法 12/12；无答案题检回 9 篇不同文档。
