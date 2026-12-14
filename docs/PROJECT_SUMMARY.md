@@ -99,7 +99,7 @@
 1. **M0 脚手架与最小 harness**：`git init`、uv 项目、类型检查、代码规范、分层依赖检查、测试的配置，`Makefile`（`make check` 一条命令跑完全部检查），Docker Compose（PostgreSQL 16 + pgvector），FastAPI 骨架，`AGENTS.md`
 2. **M1 数据管道 v1 与治理**：读取 yuque_docs/ 与 project_docs/ → hash 登记（带 source_type）→ 质量校验 → 保留图片链接并 OCR 图片文字 → chunk 切块（按标题层级）→ embedding（通义 text-embedding-v4）→ 幂等入库；`scripts/sync_github.py` 生成 GitHub 档案初稿，人工补写后入库
 3. **M2 检索 v1**：pgvector 相似度检索 → 拼提示词 → LLM 带证据回答（citation）
-4. **M3 评估集与检索评估**：评估集已定稿（`backend/evals/retrieval_v1.json`，50 题，由 AI 起草并逐题核对，Mark 决定不做人工核对），脚本计算检索命中率，得到基线（这是用户的核心验收标准）
+4. **M3 评估集与检索评估**：评估集已定稿（`backend/evals/retrieval_v1.json`，现为 1.1.0 版 51 题，由 AI 起草并逐题核对，Mark 决定不做人工核对；1.1.0 的改动见 D-028），脚本计算检索命中率，得到基线（这是用户的核心验收标准）
 5. **M4 Agent v1**：LangGraph 编排 + tool calls（检索工具、笔记列表工具、读指定段落工具），ReAct 循环
 6. **M5 混合检索与重排**：向量 + 全文 + RRF 融合，确定中文分词与 BM25 方案
 7. **M6 上下文管理与可观测性**：token 预算、裁剪策略、成本统计
