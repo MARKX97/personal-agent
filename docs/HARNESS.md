@@ -67,5 +67,7 @@
 | 换数据库镜像后，启用 `pg_search` 报错 "must be loaded via shared_preload_libraries" | 数据卷里保留着旧镜像生成的 `postgresql.conf`，换镜像不会更新它 | 用 `docker compose up -d` 启动数据库，compose 里的启动参数会强制预加载；直接 `docker run` 或改过 compose 的 `command` 时才会复发 |
 | 在事务里 `DROP INDEX idx_chunks_bm25` 再回滚，关键词索引没有恢复 | ParadeDB 索引的删除不随事务回滚（实测），不能用"先删再回滚"的方式验证索引缺失时的行为 | 验证回退逻辑用 mock 测试；索引真的丢了就重跑 `make ingest`（内容不变时全部跳过，只补索引） |
 | 换数据库镜像后，连接数据库时提示 collation version mismatch | 新镜像的操作系统的文字排序规则版本更新了，已有的文本索引可能与新规则不一致 | 先 `REINDEX DATABASE yuque_rag;`，再 `ALTER DATABASE yuque_rag REFRESH COLLATION VERSION;` |
+| 给模型套一层包装（例如 `ai/agent/budget.py` 的预算包装）后，真实模型不再调用工具，但单元测试全部通过 | 包装层直接调用了模型绑定对象的内部方法 `_generate`，这条路不会带上 `bind_tools` 绑定的工具定义；单元测试用的假模型不需要工具，所以发现不了 | 包装层必须通过 `invoke` 这类公开入口调用已绑定工具的模型；测试里的假模型要让 `bind_tools` 返回带 `tools` 的绑定对象（`self.bind(tools=...)`），并断言每次调用都带上了 `tools`。改动模型调用方式后，先用真实模型跑一次确认工具仍被调用 |
+| 用量从图运行结束后的消息列表里汇总，达到步数上限的那次问答费用记成了 0 | 达到上限时图抛出异常，拿不到消息列表，汇总得到的是空值；单元测试没有覆盖达到上限的情况 | 用量在每次模型调用返回时立刻累计（调用处传入一个回调）；凡是“整次运行结束后再统计”的写法，都要补一条“运行中途失败”的测试 |
 
 环境方面的事实（依赖走清华镜像、数据库用本机 5433 端口、git 远程用 SSH 地址）记录在 `docs/ARCHITECTURE.md` 3.5 的待定项表。

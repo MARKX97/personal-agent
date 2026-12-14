@@ -96,3 +96,4 @@ api → ai.agent → ai.retrieval → ai.pipeline → repo → domain
 - M3 评估集与检索评估：已完成；`make eval-retrieval` 可重复输出报告；1.0.0 基线 Hit@5 为 42/43（97.7%），直述 30/31、换说法 12/12；评估集升到 1.1.0 后重跑为 42/44（95.5%），未命中 q27、q32。
 - M4 Agent v1：已完成；FastAPI 问答接口、三个只读工具、运行记录与 LangGraph ReAct 已实现；`make check` 全绿；评估集 1.1.0 上完整 Agent 评估命中 43/44（97.7%），无答案题明确拒答 7/7；q32 能否命中取决于模型生成的检索词，列为观察项。回答标准：回答的详细程度不能超过证据，只有相邻概念或只有背景时第一句拒答（D-028）。
 - M5 混合检索：已完成；数据库镜像换成 ParadeDB（PostgreSQL 16 + pgvector + pg_search），关键词分支用 BM25 + `chinese_compatible` 分词，与向量检索用 RRF 合并，未做重排（D-029）；评估集 1.1.0 上混合检索 43/44（97.7%），高于向量检索基线 42/44，未命中的只有 q32；换镜像后升级已有库的步骤见 `docs/ARCHITECTURE.md` 5.7。
+- M6 上下文管理与可观测性：已完成；单次模型调用的输入预算为 16,000 token，超出时先丢弃最早的历史轮次，再把最早的工具证据截短为 200 字（D-030）；`ask_agent` 支持 `history` 多轮对话；每次问答的 token 用量和费用写入 `agent_runs` 表，用 `GET /api/runs` 和 `GET /api/runs/summary` 查询。模型和 embedding 的单次请求超时为 60 秒（D-031）。真实 5 轮对话单次输入最高 12,377 token，评估集 1.1.0 上仍为 43/44、无答案题拒答 7/7。

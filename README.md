@@ -2,7 +2,7 @@
 
 把个人笔记和项目档案整理成可检索、可对话的知识库 Agent。项目采用 FastAPI、Python 3.12、PostgreSQL（pgvector 向量检索 + ParadeDB pg_search 全文检索）；后续计划加入 LangGraph Agent 和 React 聊天界面。
 
-> M1 数据管道已实现，22 篇文档已完成向量入库并通过幂等验收。检索、问答和 Web 界面尚未实现。
+> 数据管道、混合检索和 LangGraph Agent 问答已实现，22 篇文档已入库；每次问答有上下文预算，token 用量和费用可以查询。Web 界面尚未实现。
 
 ## 项目结构
 
@@ -32,6 +32,10 @@ make smoke
 
 - 健康检查：<http://127.0.0.1:8000/health>
 - PostgreSQL：`127.0.0.1:5433`
+- 问答：`POST /api/ask`，请求体 `{"question": "问题", "history": [{"question": "上一轮问题", "answer": "上一轮回答"}]}`（`history` 可省略）；返回回答、引用、工具调用记录、token 用量和费用。模型响应超过 60 秒时返回 504。
+- 运行记录与费用：`GET /api/runs?limit=20`（最近的问答），`GET /api/runs/summary?days=7`（按北京时间自然日汇总用量和费用，`days` 包含今天）。
+
+问答需要在 `backend/.env` 配置模型密钥；`make db-up` 启动的应用容器目前没有读取这些密钥，问答请用 `make run` 启动的本地后端。
 
 停止服务：
 
@@ -49,7 +53,7 @@ make run
 
 ```bash
 make check   # 格式、lint、类型、分层依赖和测试
-make smoke   # 检查数据库连接、pgvector 和关键词索引
+make smoke   # 检查数据库连接、pgvector、关键词索引和运行记录表
 ```
 
 ## 文档

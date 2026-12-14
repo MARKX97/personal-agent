@@ -5,15 +5,18 @@ import re
 from collections.abc import Callable
 from typing import Annotated, Any
 
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.errors import GraphRecursionError
 from langgraph.prebuilt import create_react_agent
 
+from knowledge_assistant.ai.agent.budget import BudgetedChatModel
+from knowledge_assistant.ai.agent.context import CURRENT_QUESTION_ID, history_to_messages
 from knowledge_assistant.ai.retrieval.citations import validate_citations
 from knowledge_assistant.ai.retrieval.search import RetrievedChunk, search_chunks
 from knowledge_assistant.config import Settings
+from knowledge_assistant.observability.cost import TokenUsage
 from knowledge_assistant.repo.db import get_connection
 
 logger = logging.getLogger(__name__)
@@ -47,14 +50,25 @@ def signals_abstention(answer: str) -> bool:
     return any(pattern.search(opening) for pattern in ABSTENTION_REGEXES)
 
 
-def ask_agent(settings: Settings, question: str) -> dict[str, Any]:
-    """运行只读 ReAct Agent，返回答案、引用和工具运行记录。"""
+def ask_agent(
+    settings: Settings, question: str, history: list[dict[str, str]] | None = None
+) -> dict[str, Any]:
+    """运行只读 ReAct Agent，返回答案、引用、工具运行记录和 token 用量。
+
+    history 是之前轮次的问答（每项含 question 和 answer），最早在前；不传时是单轮问答。
+    每次调用模型前都会把输入裁剪到 settings.context_token_budget 以内
+    （规则见 context.fit_to_budget）。
+    """
     if not question.strip():
         raise ValueError("问题不能为空")
     if not settings.chat_api_key:
         raise ValueError("缺少 CHAT_API_KEY，请在 backend/.env 配置")
+    turns = history or []
+    if any(not str(turn.get("question", "")).strip() for turn in turns):
+        raise ValueError("history 中每一轮都必须有 question")
     used_chunks: dict[int, RetrievedChunk] = {}
     calls: list[dict[str, str]] = []
+    usage = TokenUsage()
 
     def at_step_limit() -> bool:
         return len(calls) >= MAX_AGENT_STEPS
@@ -89,6 +103,8 @@ def ask_agent(settings: Settings, question: str) -> dict[str, Any]:
                     settings.retrieval_top_k,
                     settings.retrieval_candidate_pool,
                     settings.rrf_k,
+                    embedding_token_sink=usage.add_embedding_tokens,
+                    timeout=settings.request_timeout_seconds,
                 )
 
         chunks = retry_tool(search)
@@ -133,12 +149,20 @@ def ask_agent(settings: Settings, question: str) -> dict[str, Any]:
         chunks = [RetrievedChunk(row[0], row[1], row[2], row[3], row[4], 0.0) for row in rows]
         return add_evidence(chunks) if chunks else "没有找到该段落。"
 
-    model = ChatOpenAI(
-        model=settings.chat_model,
-        api_key=settings.chat_api_key,
-        base_url=settings.chat_base_url,
-        temperature=0,
-        max_retries=2,
+    model = BudgetedChatModel(
+        inner=ChatOpenAI(
+            model=settings.chat_model,
+            api_key=settings.chat_api_key,
+            base_url=settings.chat_base_url,
+            temperature=0,
+            max_retries=2,
+            timeout=settings.request_timeout_seconds,
+        ),
+        budget=settings.context_token_budget,
+        keep_chars=settings.evidence_keep_chars,
+        history_count=2 * len(turns),
+        # 用量在每次调用时就累计：达到步数上限时图会报错，拿不到消息列表
+        on_model_call=usage.add_model_call,
     )
     graph = create_react_agent(
         model,
@@ -151,17 +175,27 @@ def ask_agent(settings: Settings, question: str) -> dict[str, Any]:
         "才回答方向并引用，同时写明笔记中没有实现步骤。其余证据不足的情况（只有背景、只有相邻概念、"
         "问的是实现步骤而笔记只有方向）都不要补充常识，答案第一句必须明确写‘笔记中没有足够证据，我不知道’，"
         "再简短说明缺少什么。"
-        "使用工具返回的编号引用事实结论，例如 [1]。",
+        "使用工具返回的编号引用事实结论，例如 [1]。"
+        "如果带有之前的对话：历史回答里的引用编号属于当时的检索结果，不能沿用；"
+        "本轮的结论只能引用本轮工具返回的编号，需要证据时重新调用工具。"
+        "工具返回里标注“内容已截短”的证据只剩开头，需要后面的内容时换个关键词重新检索。",
     )
+    input_messages: list[BaseMessage] = history_to_messages(turns) + [
+        HumanMessage(question, id=CURRENT_QUESTION_ID)
+    ]
+    new_messages: list[BaseMessage] = []
     try:
         result = graph.invoke(
-            {"messages": [("user", question)]}, config={"recursion_limit": MAX_AGENT_STEPS * 2 + 1}
+            {"messages": input_messages}, config={"recursion_limit": MAX_AGENT_STEPS * 2 + 1}
         )
         messages: list[BaseMessage] = result["messages"]
+        # 只看当前问题之后新产生的消息，不把传入的历史问答算进来
+        question_position = next(i for i, m in enumerate(messages) if m.id == CURRENT_QUESTION_ID)
+        new_messages = messages[question_position + 1 :]
         answer = next(
             (
                 m.content
-                for m in reversed(messages)
+                for m in reversed(new_messages)
                 if isinstance(m, AIMessage) and not m.tool_calls
             ),
             "无法生成回答。",
@@ -184,6 +218,15 @@ def ask_agent(settings: Settings, question: str) -> dict[str, Any]:
             "tool_calls": calls,
             "chunk_ids": [c.chunk_id for c in used_chunks.values()],
             "answer": answer,
+            **usage.as_dict(),
         },
     )
-    return {"answer": str(answer), "citations": list(used_chunks.values()), "tool_calls": calls}
+    return {
+        "answer": str(answer),
+        "citations": list(used_chunks.values()),
+        "tool_calls": calls,
+        "usage": usage.as_dict(),
+        "cost": usage.cost(settings),
+        "max_input_tokens": usage.max_input_tokens,
+        "trimmed_calls": model.trimmed_calls,
+    }

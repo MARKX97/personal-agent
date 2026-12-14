@@ -42,6 +42,7 @@ def test_chunk_markdown_ignores_headings_inside_fenced_code() -> None:
 
 def test_embed_texts_batches_at_provider_limit_and_keeps_order() -> None:
     payloads = []
+    timeouts = []
 
     class Response:
         def __init__(self, items: list[str]) -> None:
@@ -65,9 +66,10 @@ def test_embed_texts_batches_at_provider_limit_and_keeps_order() -> None:
                 }
             ).encode()
 
-    def fake_urlopen(request: Request, timeout: int) -> Response:
+    def fake_urlopen(request: Request, timeout: float) -> Response:
         payload = json.loads(cast(bytes, request.data))
         payloads.append(payload)
+        timeouts.append(timeout)
         return Response(payload["input"])
 
     with patch("knowledge_assistant.ai.pipeline.embedder.urlopen", fake_urlopen):
@@ -75,6 +77,33 @@ def test_embed_texts_batches_at_provider_limit_and_keeps_order() -> None:
 
     assert [len(payload["input"]) for payload in payloads] == [10, 1]
     assert result == [[float(i)] for i in range(11)]
+    # 不传 timeout 时用代码里的默认值 60 秒
+    assert timeouts == [60, 60]
+
+
+def test_embed_texts_uses_the_timeout_it_is_given() -> None:
+    timeouts = []
+
+    class Response:
+        def __enter__(self) -> "Response":
+            return self
+
+        def __exit__(
+            self, exc_type: object | None, exc: object | None, traceback: object | None
+        ) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return json.dumps({"data": [{"index": 0, "embedding": [0.5]}]}).encode()
+
+    def fake_urlopen(request: Request, timeout: float) -> Response:
+        timeouts.append(timeout)
+        return Response()
+
+    with patch("knowledge_assistant.ai.pipeline.embedder.urlopen", fake_urlopen):
+        embed_texts(["文本"], "key", "https://api.test/v1", "m", 1, timeout=5)
+
+    assert timeouts == [5]
 
 
 def test_load_documents_rejects_short_and_accepts_duplicate_content(tmp_path: Path) -> None:

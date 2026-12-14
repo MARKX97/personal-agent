@@ -132,6 +132,7 @@ def ingest(
                 settings.embedding_base_url,
                 settings.embedding_model,
                 settings.embedding_dimensions,
+                timeout=settings.request_timeout_seconds,
             )
             with conn.transaction(), conn.cursor() as cur:
                 if prior:

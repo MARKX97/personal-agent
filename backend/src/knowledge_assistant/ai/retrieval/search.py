@@ -1,6 +1,7 @@
 """混合检索服务：向量检索与 BM25 关键词检索的结果用 RRF 合并。"""
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,10 +26,18 @@ class RetrievedChunk:
 
 
 def embed_question(
-    question: str, api_key: str, base_url: str, model: str, dimensions: int
+    question: str,
+    api_key: str,
+    base_url: str,
+    model: str,
+    dimensions: int,
+    token_sink: Callable[[int], None] | None = None,
+    timeout: float = 60,
 ) -> list[float]:
     """把问题转成向量。同一个问题要检索多次时可以只算一次，再传给 search_chunks 复用。"""
-    vector = embed_texts([question], api_key, base_url, model, dimensions)[0]
+    vector = embed_texts(
+        [question], api_key, base_url, model, dimensions, token_sink, timeout=timeout
+    )[0]
     return list(vector)
 
 
@@ -80,6 +89,8 @@ def search_chunks(
     *,
     hybrid: bool = True,
     question_vector: list[float] | None = None,
+    embedding_token_sink: Callable[[int], None] | None = None,
+    timeout: float = 60,
 ) -> list[RetrievedChunk]:
     """检索与问题最相关的 chunk，返回前 top_k 条。
 
@@ -87,6 +98,7 @@ def search_chunks(
     用 RRF 合并后取前 top_k 条；hybrid=False 时只取向量检索的前 top_k 条。
     返回的 distance 始终是该 chunk 与问题的向量距离，包括只被关键词检索检回的 chunk。
     question_vector 是问题已经算好的向量，传入后不再调用 embedding 接口。
+    embedding_token_sink 用于接收 embedding 接口报告的输入 token 数（成本统计用）。
     """
     if not question.strip():
         raise ValueError("问题不能为空")
@@ -99,7 +111,9 @@ def search_chunks(
     vector = (
         question_vector
         if question_vector is not None
-        else embed_question(question, api_key, base_url, model, dimensions)
+        else embed_question(
+            question, api_key, base_url, model, dimensions, embedding_token_sink, timeout
+        )
     )
     vector_literal = "[" + ",".join(str(value) for value in vector) + "]"
     with conn.cursor() as cur:

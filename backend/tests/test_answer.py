@@ -39,6 +39,8 @@ def test_complete_answer_posts_chat_request_and_parses_response() -> None:
     request = urlopen_mock.call_args.args[0]
     body = json.loads(request.data)
     assert answer == "useEffect runs after render [1]"
+    # 不修改配置时，单次请求最多等待 60 秒
+    assert urlopen_mock.call_args.kwargs["timeout"] == 60
     assert request.full_url == (
         "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
     )
@@ -87,3 +89,24 @@ def test_answer_question_skips_chat_when_retrieval_is_empty() -> None:
 
     assert result == ("知识库中没有找到相关证据。", [])
     complete_mock.assert_not_called()
+
+
+def test_complete_answer_waits_no_longer_than_the_configured_timeout() -> None:
+    response = MagicMock()
+    response.read.return_value = json.dumps(
+        {"choices": [{"message": {"content": "证据不足，无法回答。"}}]}
+    ).encode()
+    http_response = MagicMock()
+    http_response.__enter__.return_value = response
+    settings = Settings(
+        database_url="postgresql://localhost/test",
+        chat_api_key="test",
+        request_timeout_seconds=3,
+    )
+
+    with patch(
+        "knowledge_assistant.ai.retrieval.answer.urlopen", return_value=http_response
+    ) as urlopen_mock:
+        complete_answer("问题？", "[1] 证据", settings)
+
+    assert urlopen_mock.call_args.kwargs["timeout"] == 3

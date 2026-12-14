@@ -70,6 +70,7 @@ def evaluate() -> dict[str, Any]:
                 settings.embedding_base_url,
                 settings.embedding_model,
                 settings.embedding_dimensions,
+                timeout=settings.request_timeout_seconds,
             )
             for mode, hybrid in (("vector", False), ("hybrid", True)):
                 results = search_chunks(

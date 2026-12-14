@@ -37,7 +37,7 @@ def complete_answer(question: str, evidence: str, settings: Settings) -> str:
         method="POST",
     )
     try:
-        with urlopen(request, timeout=60) as response:
+        with urlopen(request, timeout=settings.request_timeout_seconds) as response:
             payload = json.loads(response.read())
     except (HTTPError, URLError) as exc:
         raise RuntimeError(f"Chat 请求失败: {exc}") from exc
@@ -57,6 +57,7 @@ def answer_question(settings: Settings, question: str) -> tuple[str, list[Retrie
             settings.retrieval_top_k,
             settings.retrieval_candidate_pool,
             settings.rrf_k,
+            timeout=settings.request_timeout_seconds,
         )
     if not chunks:
         return "知识库中没有找到相关证据。", []
