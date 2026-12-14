@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     chat_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     chat_model: str = "qwen3.8-flash"
     retrieval_top_k: int = 5
+    # 混合检索：向量、关键词两路各取多少条参与 RRF 融合
+    retrieval_candidate_pool: int = 20
+    rrf_k: int = 60
 
     model_config = SettingsConfigDict(
         env_file=".env",

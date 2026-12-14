@@ -6,7 +6,7 @@ from typing import Any
 
 import psycopg
 
-from knowledge_assistant.ai.retrieval.search import search_chunks
+from knowledge_assistant.ai.retrieval.search import embed_question, search_chunks
 from knowledge_assistant.config import Settings
 
 EVAL_PATH = Path(__file__).resolve().parents[1] / "evals" / "retrieval_v1.json"
@@ -57,24 +57,48 @@ def build_report(dataset: dict[str, Any], retrieved_docs: dict[str, list[str]]) 
 
 
 def evaluate() -> dict[str, Any]:
-    """Run every question against the configured database."""
+    """Run every question twice (vector only, then hybrid) against the configured database."""
     settings = Settings()
     dataset = json.loads(EVAL_PATH.read_text(encoding="utf-8"))
-    retrieved_docs: dict[str, list[str]] = {}
+    retrieved: dict[str, dict[str, list[str]]] = {"vector": {}, "hybrid": {}}
     with psycopg.connect(settings.database_url) as conn:
         for item in dataset["questions"]:
-            results = search_chunks(
-                conn,
+            # 两种模式用的是同一个问题的向量：只算一次，两种模式共用
+            vector = embed_question(
                 item["question"],
                 settings.embedding_api_key,
                 settings.embedding_base_url,
                 settings.embedding_model,
                 settings.embedding_dimensions,
-                TOP_K,
             )
-            docs = list(dict.fromkeys(Path(result.source_path).stem for result in results))
-            retrieved_docs[item["id"]] = docs
-    return build_report(dataset, retrieved_docs)
+            for mode, hybrid in (("vector", False), ("hybrid", True)):
+                results = search_chunks(
+                    conn,
+                    item["question"],
+                    settings.embedding_api_key,
+                    settings.embedding_base_url,
+                    settings.embedding_model,
+                    settings.embedding_dimensions,
+                    TOP_K,
+                    settings.retrieval_candidate_pool,
+                    settings.rrf_k,
+                    hybrid=hybrid,
+                    question_vector=vector,
+                )
+                docs = list(dict.fromkeys(Path(result.source_path).stem for result in results))
+                retrieved[mode][item["id"]] = docs
+    reports = {mode: build_report(dataset, docs) for mode, docs in retrieved.items()}
+    vector_hits = reports["vector"]["overall"]["hits"]
+    hybrid_hits = reports["hybrid"]["overall"]["hits"]
+    return {
+        **reports,
+        "gate": {
+            "rule": "M5：混合检索的命中数高于 M3 基线（向量检索）才合并",
+            "vector_hits": vector_hits,
+            "hybrid_hits": hybrid_hits,
+            "passed": hybrid_hits > vector_hits,
+        },
+    }
 
 
 def main() -> None:

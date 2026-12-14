@@ -1,4 +1,4 @@
-"""健康检查接口：确认数据库可用且 pgvector 已启用。"""
+"""健康检查接口：确认数据库可用、pgvector 已启用，并报告关键词索引是否就绪。"""
 
 from typing import Annotated, Literal
 
@@ -16,6 +16,7 @@ class HealthResponse(BaseModel):
     status: Literal["ok", "unavailable"]
     database_connected: bool
     pgvector_enabled: bool
+    keyword_search_enabled: bool
 
 
 def get_settings() -> Settings:
@@ -38,4 +39,5 @@ def health(
         status="ok" if status.ok else "unavailable",
         database_connected=status.database_connected,
         pgvector_enabled=status.pgvector_enabled,
+        keyword_search_enabled=status.keyword_search_enabled,
     )

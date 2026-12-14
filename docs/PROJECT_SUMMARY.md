@@ -1,7 +1,7 @@
 # 项目：个人知识库 RAG Agent
 
 > 本文档是前期讨论的完整压缩总结，作为项目"宪法"，后续所有开发以这里定下的决策为准。
-> 更新时间：2026-12-10
+> 更新时间：2026-12-14
 
 ## 一、项目定位
 
@@ -20,7 +20,7 @@
 | 后端 | FastAPI (Python) | 用户选定 Python，AI 生态最成熟 |
 | LLM 接入 | LangChain | 能用框架就用框架，原理后面再补 |
 | Agent 编排 | LangGraph | 多步规划、状态管理、循环 |
-| 向量检索 | pgvector (PostgreSQL 16) | 一库搞定向量+全文+元数据；混合检索(向量+BM25+RRF)先用框架，之后自己写。注：PostgreSQL 16 自带全文检索不含中文分词和 BM25，具体方案在 M5 用评估集验证后确定 |
+| 向量检索 | pgvector (PostgreSQL 16) | 一库搞定向量+全文+元数据；混合检索(向量+BM25+RRF)先用框架，之后自己写。注：PostgreSQL 16 自带全文检索不含中文分词和 BM25；2026-12-14 已定（D-029）：数据库镜像换为 ParadeDB（PostgreSQL 16 + pgvector + pg_search），中文分词与 BM25 由 pg_search 提供 |
 | Embedding | 通义 text-embedding-v4（阿里云百炼，1024 维） | 语料是中文，模型必须支持中文；接口兼容 OpenAI 格式。模型名、接口地址、密钥都放在配置里，便于 M3 用评估集实测后更换 |
 | LLM | 阿里云百炼 Qwen3.8 Flash（OpenAI 兼容 API） | M2 默认问答模型；模型名、接口地址、密钥可配置；后续可按真实问答质量评估切换 |
 | 前端 | React + Tailwind | 后置，最后接 |

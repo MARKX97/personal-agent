@@ -55,6 +55,8 @@ def answer_question(settings: Settings, question: str) -> tuple[str, list[Retrie
             settings.embedding_model,
             settings.embedding_dimensions,
             settings.retrieval_top_k,
+            settings.retrieval_candidate_pool,
+            settings.rrf_k,
         )
     if not chunks:
         return "知识库中没有找到相关证据。", []

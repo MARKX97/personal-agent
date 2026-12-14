@@ -1,7 +1,11 @@
 services:
   db:
-    # 固定小版本号，保证每个人拉到的是同一个镜像
-    image: pgvector/pgvector:0.8.2-pg16
+    # 固定小版本号，保证每个人拉到的是同一个镜像。
+    # ParadeDB 镜像 = PostgreSQL 16 + pgvector + pg_search（M5 的 BM25 全文检索），见 docs/DECISIONS.md D-029
+    image: paradedb/paradedb:0.28.0-pg16
+    # 启动参数的优先级高于数据卷里的配置文件：旧数据卷保留的 postgresql.conf 不会预加载 pg_search，
+    # 在这里固定下来，换镜像后不用手工改数据库配置
+    command: ["postgres", "-c", "shared_preload_libraries=pg_search,pg_cron,pg_stat_statements"]
     environment:
       POSTGRES_USER: yuque
       POSTGRES_PASSWORD: yuque

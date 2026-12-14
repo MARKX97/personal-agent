@@ -20,7 +20,7 @@ make install      # 安装依赖（按 backend/uv.lock 锁定的版本）
 make check        # 全部检查：格式、lint、类型、分层依赖、测试。提交前必须全绿
 make db-up        # 启动 docker-compose 里的数据库（本机 5433 端口）和应用
 make db-down      # 停止 docker-compose 服务
-make smoke        # 检查数据库可用且 pgvector 已启用（需先 make db-up 和 backend/.env）
+make smoke        # 检查数据库可用、pgvector 已启用且关键词索引已建立（需先 make db-up、make ingest）
 make run          # 本地启动后端，地址 http://127.0.0.1:8000
 ```
 
@@ -41,13 +41,13 @@ backend/                    后端与 AI，同一个 Python 项目（uv 管理�
     ai/agent/               Agent 编排、工具、提示词
     ai/retrieval/           检索、融合、引用组装
     ai/pipeline/            文档登记、质量校验、切块、embedding、入库
-    repo/                   数据库读写、表结构、扩展
+    repo/                   数据库读写、表结构、扩展、BM25 关键词索引
     domain/                 纯数据类型
     config.py               配置（来自环境变量或 backend/.env）
     observability/          日志、运行记录、成本统计
   tests/                    pytest 测试
   scripts/                  辅助脚本
-docker-compose.yml          PostgreSQL 16 + pgvector（本机 5433）和应用（本机 8000）
+docker-compose.yml          ParadeDB 镜像（PostgreSQL 16 + pgvector + pg_search，本机 5433）和应用（本机 8000）
 frontend/                   React + Tailwind 前端，M7 才创建
 ```
 
@@ -95,3 +95,4 @@ api → ai.agent → ai.retrieval → ai.pipeline → repo → domain
 - M2 检索 v1：已完成；向量检索、证据组装、百炼 Qwen3.8 Flash 问答与引用校验已实现；测试和数据库 smoke 通过；50 题评估 Hit@5 为 42/43（97.7%），7 道无答案题共检回 17 篇文档；真实问答 smoke 中，q01 带有效引用回答，q46 因证据不足正确拒答。
 - M3 评估集与检索评估：已完成；`make eval-retrieval` 可重复输出报告；1.0.0 基线 Hit@5 为 42/43（97.7%），直述 30/31、换说法 12/12；评估集升到 1.1.0 后重跑为 42/44（95.5%），未命中 q27、q32。
 - M4 Agent v1：已完成；FastAPI 问答接口、三个只读工具、运行记录与 LangGraph ReAct 已实现；`make check` 全绿；评估集 1.1.0 上完整 Agent 评估命中 43/44（97.7%），无答案题明确拒答 7/7；q32 能否命中取决于模型生成的检索词，列为观察项。回答标准：回答的详细程度不能超过证据，只有相邻概念或只有背景时第一句拒答（D-028）。
+- M5 混合检索：已完成；数据库镜像换成 ParadeDB（PostgreSQL 16 + pgvector + pg_search），关键词分支用 BM25 + `chinese_compatible` 分词，与向量检索用 RRF 合并，未做重排（D-029）；评估集 1.1.0 上混合检索 43/44（97.7%），高于向量检索基线 42/44，未命中的只有 q32；换镜像后升级已有库的步骤见 `docs/ARCHITECTURE.md` 5.7。

@@ -1,6 +1,6 @@
 # HARNESS.md — 开发约定（给所有 AI 编码工具）
 
-> 更新：2026-12-11
+> 更新：2026-12-14
 > 本项目按 Harness Engineering 方式开发：Mark 设计约束并拍板，AI 写大部分代码，机器验证每一步。
 > 本文件写的是"在这个仓库里怎么干活"，与具体编码工具无关。
 > Harness 的定义、两层 harness 的组成、反馈速度见 `docs/ARCHITECTURE.md` 第一、二、四节。
@@ -8,7 +8,7 @@
 ## 一、项目操作约定
 
 1. 要改动设计时读 `docs/ARCHITECTURE.md`；对某个决定有疑问时读 `docs/PROJECT_SUMMARY.md`（宪法，冲突时以它为准）和 `docs/DECISIONS.md`（每个决定的理由和讨论过程）。
-2. 首次配置环境时：`make install`，`cp backend/.env.example backend/.env`，`make db-up`，`make smoke`。
+2. 首次配置环境时：`make install`，`cp backend/.env.example backend/.env`，`make db-up`，`make ingest`，`make smoke`（M5 起 `make smoke` 还会检查关键词索引，它由 `make ingest` 建立）。
 3. 开始里程碑工作前，对照 `AGENTS.md` 的"当前进度"和 `docs/ARCHITECTURE.md` 第五节，确认范围及"开始前需确认"的事项。
 
 ## 二、文档分工
@@ -64,5 +64,8 @@
 | 测试中覆盖 FastAPI 依赖后行为不对 | `dependency_overrides` 要求提供"返回检查函数的函数"，而不是检查结果本身 | 参照 `backend/tests/test_health.py` 的写法 |
 | 本机有 `backend/.env` 后，"缺少 `DATABASE_URL` 应报错"的测试失败 | pydantic-settings 会自动读取当前目录的 `.env` | 测试中统一用 `Settings(_env_file=None)`，让测试结果只取决于测试里设置的环境变量 |
 | 终端里的 `python3` 不是项目的解释器 | 它是 WorkBuddy 自带的 Python，不属于项目 | 所有 Python 命令都通过 `uv run` 执行（`make` 目标已经这样处理） |
+| 换数据库镜像后，启用 `pg_search` 报错 "must be loaded via shared_preload_libraries" | 数据卷里保留着旧镜像生成的 `postgresql.conf`，换镜像不会更新它 | 用 `docker compose up -d` 启动数据库，compose 里的启动参数会强制预加载；直接 `docker run` 或改过 compose 的 `command` 时才会复发 |
+| 在事务里 `DROP INDEX idx_chunks_bm25` 再回滚，关键词索引没有恢复 | ParadeDB 索引的删除不随事务回滚（实测），不能用"先删再回滚"的方式验证索引缺失时的行为 | 验证回退逻辑用 mock 测试；索引真的丢了就重跑 `make ingest`（内容不变时全部跳过，只补索引） |
+| 换数据库镜像后，连接数据库时提示 collation version mismatch | 新镜像的操作系统的文字排序规则版本更新了，已有的文本索引可能与新规则不一致 | 先 `REINDEX DATABASE yuque_rag;`，再 `ALTER DATABASE yuque_rag REFRESH COLLATION VERSION;` |
 
 环境方面的事实（依赖走清华镜像、数据库用本机 5433 端口、git 远程用 SSH 地址）记录在 `docs/ARCHITECTURE.md` 3.5 的待定项表。

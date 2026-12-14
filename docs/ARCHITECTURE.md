@@ -1,6 +1,6 @@
 # 技术架构与工作顺序（Harness Engineering 视角）
 
-> 更新：2026-12-11
+> 更新：2026-12-14
 > 上游文档：`docs/PROJECT_SUMMARY.md`（项目宪法，定决策）。本文把宪法里的决策落成可执行的架构和里程碑。
 > 两者冲突时以宪法为准，并回来修本文。
 > 配套文档：`docs/HARNESS.md`（开发约定：协作规则、每个里程碑的循环、踩坑记录）。
@@ -33,11 +33,12 @@
 
 | Harness 组件 | 本项目对应物 |
 |---|---|
-| 上下文 | 检索工具返回的带编号证据 chunk、系统提示词、token 预算与裁剪 |
+| 上下文 | 检索工具返回的带编号证据 chunk（混合检索：向量 + BM25 关键词，RRF 融合）、系统提示词、token 预算与裁剪 |
 | 工具 | `search_notes`（检索）、`list_notes`（列文档）、`read_section`（读指定标题段落） |
 | 权限边界 | 默认只读；低风险写操作可执行；危险操作必须人工确认 |
 | 控制流 | LangGraph 状态机、最大步数上限、失败重试 |
 | 结果校验 | 引用编号由代码校验，必须对应库里真实存在的 chunk，不信任模型自己报的编号 |
+| 索引 | 查询词先用与建索引时相同的分词器切开，再查 BM25 索引；分词在数据库一端完成，应用不自带分词库 |
 | 反馈回路 | 评估集：真实问题对应期望命中的文档，用检索命中率衡量 |
 | 可观测性 | 每次运行记录工具调用、命中的 chunk、token 与成本 |
 
@@ -63,9 +64,9 @@
 ```
 api        FastAPI 路由（HTTP 入口）                 backend/src/knowledge_assistant/api/
 ai.agent   LangGraph 状态机、工具定义、提示词         backend/src/knowledge_assistant/ai/agent/
-ai.retrieval  向量/混合检索、融合、重排、引用组装      backend/src/knowledge_assistant/ai/retrieval/
+ai.retrieval  向量检索、关键词检索的调用、RRF 融合、引用组装      backend/src/knowledge_assistant/ai/retrieval/
 ai.pipeline   同步、质量校验、切块、embedding、入库    backend/src/knowledge_assistant/ai/pipeline/
-repo       documents / chunks 表的数据访问（SQL）、表结构迁移   backend/src/knowledge_assistant/repo/
+repo       documents / chunks 表的数据访问（SQL）、表结构与 BM25 索引   backend/src/knowledge_assistant/repo/
 domain     纯数据类型：Document、Chunk、SearchResult   backend/src/knowledge_assistant/domain/
 config     配置读取                                   backend/src/knowledge_assistant/config.py
 ```
@@ -117,20 +118,20 @@ personal-knowledge-agent/
 | `documents` | `doc_id` PK、`title`、`source_path`、`source_type`（yuque / github）、`content_hash`、`version`、`embedding_model`、`embedding_dimensions`、`image_ocr_hash`、`synced_at` |
 | `chunks` | `chunk_id` PK、`doc_id` FK、`chunk_index`、`heading_path`、`content`、`content_hash`、`embedding vector(N)` |
 
-治理规则：文件级 hash 查重；字符数少于 200 的文档不入库；编码必须为 UTF-8；hash 未变且 embedding 模型与维度未变则跳过；内容变化时 `version` 加 1，模型变化时重建 chunk 但不改变源文档版本。向量维度变化前必须重建 `chunks` 向量列。曾入库的文件变成不合格文档时，删除其旧索引，避免检索到过期内容。`source_type` 标记文档来自语雀笔记还是 GitHub 项目档案，用于回答时标注引用来源、支持按来源过滤。
+治理规则：文件级 hash 查重；字符数少于 200 的文档不入库；编码必须为 UTF-8；hash 未变且 embedding 模型与维度未变则跳过；内容变化时 `version` 加 1，模型变化时重建 chunk 但不改变源文档版本。向量维度变化前必须重建 `chunks` 向量列。曾入库的文件变成不合格文档时，删除其旧索引，避免检索到过期内容。`source_type` 标记文档来自语雀笔记还是 GitHub 项目档案，用于回答时标注引用来源、支持按来源过滤。M5 起另有 `idx_chunks_bm25`：建在 `chunks` 表上的 ParadeDB BM25 索引，覆盖 `content` 和 `heading_path`，分词器为 `chinese_compatible`；它由管道建表时自动创建，不是一张表，不改变 `chunks` 的列。
 
 ### 3.4 主链路
 
 1. **离线管道**：`yuque_docs/` 与 `project_docs/` → 算 hash 登记（带 source_type）→ 质量校验 → 按标题层级切块 → 调用 embedding 接口 → 幂等写入 `documents` 和 `chunks`。GitHub 档案由 `scripts/sync_github.py`（gh CLI 调 API）提前生成初稿，人工补写后入库。
-2. **在线问答**：请求进入 `api` → `agent` 决定是否调用检索工具 → `retrieval` 在 pgvector 中查询并组装带编号的证据 → 模型基于证据生成回答 → 代码校验引用编号 → 返回回答、引用、工具调用记录。
+2. **在线问答**：请求进入 `api` → `agent` 决定是否调用检索工具 → `retrieval` 同时做向量检索（pgvector）和关键词检索（BM25），用 RRF 合并后组装带编号的证据 → 模型基于证据生成回答 → 代码校验引用编号 → 返回回答、引用、工具调用记录。
 
 ### 3.5 待定项与风险
 
 | 事项 | 现状 | 处理 |
 |---|---|---|
 | embedding 模型 | 语料是中文，模型必须支持中文；DeepSeek 官方文档只有对话接口，不提供 embedding | 已解决（2026-12-11）：选定通义 text-embedding-v4，1024 维；模型名、接口地址、密钥放在配置里 |
-| 中文全文检索 | PostgreSQL 16 自带的全文检索没有中文分词能力，直接用于中文效果差 | M5 验证 zhparser、pg_jieba 或支持 BM25 的扩展（如 ParadeDB pg_search）后定方案 |
-| 混合检索中的 BM25 | pgvector 不提供 BM25，PostgreSQL 自带的排序也不是 BM25 | 同上，在 M5 用评估集对比后决定 |
+| 中文全文检索 | PostgreSQL 16 自带的全文检索没有中文分词能力，直接用于中文效果差 | 已解决（2026-12-14）：用 ParadeDB `pg_search` 的 `chinese_compatible` 分词器，实测与选择理由见 D-029 |
+| 混合检索中的 BM25 | pgvector 不提供 BM25，PostgreSQL 自带的排序也不是 BM25 | 已解决（2026-12-14）：数据库镜像换成 `paradedb/paradedb:0.28.0-pg16`（自带 pgvector），由 `pg_search` 提供 BM25，见 D-029 |
 | Python 解释器 | 当前终端里的 `python3` 是 WorkBuddy 自带的解释器，不应被项目依赖 | 已解决：`backend/.python-version` 固定 3.12，项目使用 uv 管理的独立虚拟环境 |
 | Git 仓库 | 目录尚未 `git init` | 已解决：M0 已初始化仓库，并推送到 GitHub 公开仓库 `MARKX97/personal-agent`（原名 `yuque_rag`，2026-12-10 改名；定位是通过实现 Agent 掌握技术栈的用法，名称与简介不绑定语料来源） |
 | 语料入库 | `yuque_docs/` 是个人笔记，仓库为公开 | 已定：语料不进 git，已写入 `.gitignore`；每篇文档的版本由管道的 content hash 记录 |
@@ -166,7 +167,7 @@ personal-knowledge-agent/
 | **M2** 检索 v1 | 向量相似度检索，拼装证据，百炼 Qwen3.8 Flash 带引用回答；提供 Python 服务 | 检索单元测试通过；引用校验器测试通过（伪造的编号必须被拒绝）  | 中高：要串起向量检索、模型回答和可验证引用，涉及数据库与模型接口边界。 | **已完成**：代码、单元测试、数据库 smoke 通过；50 题评估 Hit@5 为 42/43（97.7%）；真实问答 smoke：q01 带有效引用作答，q46 证据不足时拒答 |
 | **M3** 评估集与检索评估 | 评估集已定稿（`backend/evals/retrieval_v1.json`，50 题）；编写脚本计算命中率 | 评估脚本可重复运行并输出报告；得到 v1 的基线命中率  | 低：评估规则已定，主要是脚本、统计和可重复报告；依赖 M2 可用。 | **已完成（2026-12-14）**：`make eval-retrieval` 输出 JSON 报告；Hit@5 为 42/43（97.7%），直述 30/31、换说法 12/12；无答案题 7 题检回 9 篇不同文档。评估集同日升到 1.1.0 后重跑为 42/44（95.5%），见 5.5 |
 | **M4** Agent v1 | LangGraph 状态机、三个只读工具、ReAct 循环、步数上限、重试、运行记录、FastAPI 问答接口 | Agent 端到端测试通过；工具调用记录完整；评估集上 Agent 实际检索的命中率不低于 M3 基线  | 高：多步状态流、工具调用、重试和运行记录相互影响，端到端验证复杂。 | **已完成（2026-12-14）**：`make check` 通过；完整评估命中 43/43（100%）；无答案题明确拒答 6/7。评估集升到 1.1.0、提示词加强后重跑：命中 43/44（97.7%），无答案题拒答 7/7，见 5.6 |
-| **M5** 混合检索与重排 | 向量加全文检索，RRF 融合，可选重排；确定中文分词方案 | 评估命中率高于 M3 基线，否则不合并  | 高：中文全文检索方案需实测取舍，且涉及索引、融合、评估；结果未达基线可能不合并。 | 未开始 |
+| **M5** 混合检索与重排 | 向量加全文检索，RRF 融合，可选重排；确定中文分词方案 | 评估命中率高于 M3 基线，否则不合并  | 高：中文全文检索方案需实测取舍，且涉及索引、融合、评估；结果未达基线可能不合并。 | **已完成（2026-12-14）**：ParadeDB pg_search（`chinese_compatible` 分词 + BM25）+ RRF，未做重排；混合检索 43/44（97.7%），高于向量检索基线 42/44，见 5.7 与 D-029 |
 | **M6** 上下文管理与可观测性 | token 预算、裁剪策略、成本统计 | 长对话测试不超预算；成本可查询  | 中：预算裁剪和成本记录范围较集中，但需处理长上下文与计量准确性。 | 未开始 |
 | **M7** Web 界面 | `frontend/` 下的 React + Tailwind 聊天界面，展示回答、引用、工具调用记录 | 界面能完成一次问答并展示引用  | 中高：需新增前端工程、接口联调和引用展示，工作跨前后端。 | 未开始 |
 | **M8** 本地操作工具 | 低风险写操作，危险操作人工确认 | 未确认的危险操作在测试中被拦截  | 高：权限分级与人工确认属于安全关键流程，边界和失败路径需明确。 | 未开始 |
@@ -244,7 +245,7 @@ personal-knowledge-agent/
 
 ### 5.7 M5 混合检索与重排
 
-- **前置条件**：M3 的基线命中率可用于对比。
+- **前置条件**：M3 的基线命中率可用于对比（1.1.0 上为 42/44）。
 - **步骤**：
   1. 中文分词与 BM25 方案验证：候选是 zhparser、pg_jieba、支持 BM25 的扩展（如 ParadeDB pg_search）。在评估集上分别测全文检索的命中率，选定后把理由记入 3.5 的待定项表。
   2. 全文检索分支：在 `repo/` 为 `chunks` 表建立全文索引，提供关键词检索。
@@ -252,8 +253,25 @@ personal-knowledge-agent/
   4. 重排（可选）：对融合后靠前的若干条重新排序。
   5. 评估：与 M3 基线对比。
 - **门禁**：评估命中率高于 M3 基线，否则不合并。
-- **开始前需确认**：选哪个分词或 BM25 方案；是否做重排。
-- **待验证（2026-12-14 记入）**：第 1 步实测各分词方案时，顺带看 q27、q32 能否被关键词分支检出。q32 的问题用词（“滚动很卡”）与期望文档《HTML》的用词（“页面卡顿”“重排”）字面重叠很少，纯向量检索未命中，Agent 靠多次换词检索才时而取回。关键词分支若检不出，说明这类“说法差异大”的题要靠查询改写解决，届时再决定是否纳入范围；重排对它无效，因为期望段落不在候选里。
+- **开始前需确认**：已于 2026-12-14 确认（D-029）——关键词分支用 ParadeDB `pg_search`，分词器 `chinese_compatible`；本轮不做重排。
+- **方案实测（2026-12-14）**：把数据库复制到临时容器，比较了几种方案在 44 道有答案题上的 Hit@5。各方案与 zhparser 的对比数字、q27 和 q32 的表现、重排的实测结果都记在 D-029。结论：`chinese_compatible` 融合后 43/44，换参数都稳定在 42–43；重排（百炼 `qwen3-rerank`、`gte-rerank-v2`）对融合后的前 20 条重新排序，结果仍是 43/44。
+- **q27、q32 的复核（对应"待验证"）**：q27 被关键词分支稳定检回（关键词分支排在第 2–3 位，融合后进前 5）。q32 仍不稳定，与预判一致：它的用词和期望文档几乎没有字面重叠，要靠查询改写解决，本轮不纳入范围，继续列为观察项。
+- **实现**：
+  - `docker-compose.yml` 的数据库镜像换成 `paradedb/paradedb:0.28.0-pg16`，并用启动参数固定预加载 `pg_search`（数据卷里保留的旧配置文件不会预加载它，启动参数的优先级高于配置文件）。
+  - `repo/schema.py`：启用 `pg_search` 扩展；建表时创建 BM25 索引 `idx_chunks_bm25`（`content` 和 `heading_path` 两个字段，`chinese_compatible` 分词）。
+  - `repo/keyword.py`：把查询词交给数据库用同一种分词器切开，拼成 OR 查询，按 BM25 得分返回靠前的 chunk。
+  - `ai/retrieval/fusion.py`：查询词的清洗和 RRF 的纯函数。
+  - `ai/retrieval/search.py`：`search_chunks` 改为混合检索——向量、关键词各取前 `RETRIEVAL_CANDIDATE_POOL`（默认 20）条，RRF（`RRF_K`，默认 60）合并后取前 `RETRIEVAL_TOP_K` 条。只做关键词检索时检回、向量检索没检回的 chunk，返回的距离仍是它真实的向量距离。`RETRIEVAL_CANDIDATE_POOL` 小于 `RETRIEVAL_TOP_K` 时直接报错。关键词索引不存在时（例如恢复了 M5 之前的备份），关键词分支报错后退回只用向量检索的结果并记一条警告日志，问答不中断；此时 `make smoke` 和 `/health` 会提示索引未就绪，重跑 `make ingest` 即可补上。
+  - `make smoke` 额外检查 BM25 索引是否存在；`make eval-retrieval` 同时输出向量检索和混合检索两份报告。
+  - 升级已有环境（数据卷不变，已入库内容不用重新生成向量）：
+    1. `make db-down`，`make db-up`（换成新镜像）。
+    2. `pg_search` 由 `docker-compose.yml` 的启动参数预加载，不需要手工修改数据库配置。
+    3. 新镜像的文字排序规则版本更新，执行 `REINDEX DATABASE yuque_rag;` 和 `ALTER DATABASE yuque_rag REFRESH COLLATION VERSION;`。
+    4. `make ingest` 建关键词索引（内容不变时 22 篇全部跳过），然后 `docker compose up -d --wait` 让应用容器用上新代码。
+- **实现后评估（2026-12-14，`make eval-retrieval`）**：混合检索 43/44（97.7%），直述 31/31、换说法 12/13，未命中的只有 q32；同一脚本里的向量检索为 42/44（95.5%），与 M3 基线一致，门禁通过。7 道无答案题在混合检索的前 5 条里涉及 7 篇不同文档（向量检索为 10 篇）。
+  同日重跑 `make eval-agent` 确认 M4 的结果不受影响：Agent 检索命中 44/44（100%），7 道无答案题全部拒答；这一次 q32 也被 Agent 的多次检索取回。
+- **不做**：不做重排；不做查询改写（q32 这类"说法差异大"的题留给以后的里程碑）；不改语料和切块。
+- **待验证（2026-12-14 记入）**：第 1 步实测各分词方案时，顺带看 q27、q32 能否被关键词分支检出。q32 的问题用词（“滚动很卡”）与期望文档《HTML》的用词（“页面卡顿”“重排”）字面重叠很少，纯向量检索未命中，Agent 靠多次换词检索才时而取回。关键词分支若检不出，说明这类“说法差异大”的题要靠查询改写解决，届时再决定是否纳入范围；重排对它无效，因为期望段落不在候选里。（结论见上。）
 
 ### 5.8 M6 上下文管理与可观测性
 
@@ -309,7 +327,11 @@ personal-knowledge-agent/
 | 虚拟环境 | 这个项目专用的依赖安装目录，不影响电脑上的其他项目 |
 | pgvector | PostgreSQL 的扩展，让数据库能存向量并按相似度查询 |
 | embedding | 把文字转换成一串数字（向量），意思相近的文字，数字也相近 |
-| RRF | 把多种检索方法的结果合并排序的方法 |
+| 全文检索 | 按词语查找内容：把文档和查询都切成一个个词，找出含有查询词的文档并按相关程度排序 |
+| 分词 | 把一句中文切成一个个词。中文词与词之间没有空格，所以要由分词器决定在哪里切；本项目用的 `chinese_compatible` 是最简单的做法，每个汉字算一个词 |
+| BM25 | 全文检索里给文档打分的常用公式：查询词在这篇文档里出现得越多、在整个库里越少见，得分越高 |
+| ParadeDB pg_search | 给 PostgreSQL 加上 BM25 全文检索能力的扩展，本项目用的数据库镜像自带它 |
+| 重排 | 用一个更精细的模型给初步检出的几十条结果重新打分排序，只调整顺序，不会带来新的结果 |
 | 命中率（Hit@k） | 前 k 条结果里包含正确文档的问题占总问题的比例 |
 | 幂等 | 同一份操作重复执行多次，结果和执行一次相同 |
 | uv | Python 的依赖管理工具，负责安装依赖并管理虚拟环境，类似前端的 pnpm |

@@ -1,9 +1,15 @@
 from unittest.mock import MagicMock, patch
 
+import psycopg
 import pytest
 
 from knowledge_assistant.ai.retrieval.citations import format_evidence, validate_citations
+from knowledge_assistant.ai.retrieval.fusion import (
+    build_keyword_query,
+    reciprocal_rank_fusion,
+)
 from knowledge_assistant.ai.retrieval.search import RetrievedChunk, search_chunks
+from knowledge_assistant.repo.keyword import KeywordHit, search_chunks_by_keyword
 
 
 def _chunk(chunk_id: int = 10) -> RetrievedChunk:
@@ -26,14 +32,168 @@ def test_validate_citations_rejects_missing_or_fabricated_ids(answer: str) -> No
         validate_citations(answer, 2)
 
 
-def test_search_chunks_embeds_question_and_queries_vector_store() -> None:
+def _hybrid_conn() -> tuple[MagicMock, MagicMock]:
+    """按 search_chunks 的调用顺序准备数据库返回：向量候选、分词结果、关键词候选、最终明细。"""
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
-    cursor.fetchall.return_value = [(10, "React", "react.md", "Hooks", "useEffect", 0.1)]
-    with patch(
-        "knowledge_assistant.ai.retrieval.search.embed_texts", return_value=[[0.1, 0.2]]
-    ) as embed:
-        result = search_chunks(conn, "effect hook", "key", "url", "model", 2, 3)
-    embed.assert_called_once_with(["effect hook"], "key", "url", "model", 2)
-    assert result == [_chunk()]
-    assert cursor.execute.call_args.args[1] == ("[0.1,0.2]", "model", 2, "[0.1,0.2]", 3)
+    # 分词结果走 fetchone，其余查询走 fetchall
+    cursor.fetchone.return_value = (["防", "抖", " ", "，", "函数"],)
+    cursor.fetchall.side_effect = [
+        [(1,), (2,)],  # 向量检索候选
+        [(3, 9.5), (2, 4.0)],  # 关键词检索候选
+        [
+            (1, "React", "react.md", "Hooks", "useEffect", 0.1),
+            (2, "JS", "JS.md", "异步", "防抖", 0.2),
+            (3, "面试", "面试.md", "手写", "防抖函数", 0.3),
+        ],
+    ]
+    return conn, cursor
+
+
+def test_search_chunks_fuses_vector_and_keyword_results_with_rrf() -> None:
+    conn, cursor = _hybrid_conn()
+    with patch("knowledge_assistant.ai.retrieval.search.embed_texts", return_value=[[0.1, 0.2]]):
+        # chunk 2 被两路同时检回，排第一；chunk 1、3 各被一路检回，并列时按 chunk_id 排序
+        result = search_chunks(conn, "防抖函数怎么写", "key", "url", "model", 2, 3, 3)
+    assert [chunk.chunk_id for chunk in result] == [2, 1, 3]
+    # 关键词分支只用真正的词：空白和标点被去掉，每个词在两个字段里各查一次
+    keyword_params = cursor.execute.call_args_list[2].args[1]
+    assert keyword_params == (
+        'content:"防" OR heading_path:"防" OR content:"抖" OR heading_path:"抖" '
+        'OR content:"函数" OR heading_path:"函数"',
+        3,
+    )
+    # 最终明细按融合后的顺序取回，并带上真实的向量距离
+    assert cursor.execute.call_args_list[3].args[1] == ("[0.1,0.2]", [2, 1, 3], "model", 2)
+
+
+def test_search_chunks_without_keyword_matches_falls_back_to_vector_order() -> None:
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = (["，"],)  # 只有标点，拼不出关键词查询
+    cursor.fetchall.side_effect = [
+        [(1,), (2,)],
+        [(1, "React", "react.md", "Hooks", "useEffect", 0.1)],
+    ]
+    with patch("knowledge_assistant.ai.retrieval.search.embed_texts", return_value=[[0.1, 0.2]]):
+        result = search_chunks(conn, "，，", "key", "url", "model", 2, 2)
+    assert result == [_chunk(1)]
+    # 没有关键词查询时不会执行关键词检索
+    executed = [call.args[0] for call in cursor.execute.call_args_list]
+    # 依次是：向量候选、查询词分词、最终明细；中间没有关键词检索
+    assert len(executed) == 3
+    assert executed[0].startswith("SELECT c.chunk_id FROM chunks")
+    assert executed[1].startswith("SELECT %s::pdb.")
+    assert executed[2].startswith("SELECT c.chunk_id, d.title")
+
+
+def test_search_chunks_vector_only_skips_keyword_branch() -> None:
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchall.side_effect = [
+        [(1,), (2,)],
+        [
+            (1, "React", "react.md", "Hooks", "useEffect", 0.1),
+            (2, "JS", "JS.md", "异步", "防抖", 0.2),
+        ],
+    ]
+    with patch("knowledge_assistant.ai.retrieval.search.embed_texts", return_value=[[0.1, 0.2]]):
+        result = search_chunks(conn, "防抖", "key", "url", "model", 2, 2, hybrid=False)
+    assert [chunk.chunk_id for chunk in result] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("top_k", "candidate_pool"),
+    [(0, 2), (-1, 2), (2, 0), (2, 1)],
+)
+def test_search_chunks_rejects_invalid_limits(top_k: int, candidate_pool: int) -> None:
+    with pytest.raises(ValueError), patch("knowledge_assistant.ai.retrieval.search.embed_texts"):
+        search_chunks(MagicMock(), "问题", "key", "url", "model", 2, top_k, candidate_pool)
+
+
+def _broken_keyword_conn() -> tuple[MagicMock, MagicMock]:
+    """关键词检索报错的数据库：向量候选、分词结果、关键词检索抛错、最终明细。"""
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = (["防", "抖"],)
+    cursor.fetchall.side_effect = [
+        [(1,), (2,)],
+        psycopg.errors.InternalError("`chunks` does not contain a `USING paradedb` index"),
+        [
+            (1, "React", "react.md", "Hooks", "useEffect", 0.1),
+            (2, "JS", "JS.md", "异步", "防抖", 0.2),
+        ],
+    ]
+    return conn, cursor
+
+
+def test_search_chunks_falls_back_to_vector_only_when_keyword_index_is_missing() -> None:
+    conn, cursor = _broken_keyword_conn()
+    with (
+        patch("knowledge_assistant.ai.retrieval.search.embed_texts", return_value=[[0.1, 0.2]]),
+        patch("knowledge_assistant.ai.retrieval.search.has_keyword_index", return_value=False),
+    ):
+        result = search_chunks(conn, "防抖", "key", "url", "model", 2, 2)
+    # 问答不中断：退回只用向量检索的结果
+    assert [chunk.chunk_id for chunk in result] == [1, 2]
+
+
+def test_search_chunks_reraises_keyword_errors_when_index_exists() -> None:
+    conn, _ = _broken_keyword_conn()
+    with (
+        patch("knowledge_assistant.ai.retrieval.search.embed_texts", return_value=[[0.1, 0.2]]),
+        patch("knowledge_assistant.ai.retrieval.search.has_keyword_index", return_value=True),
+        pytest.raises(psycopg.errors.InternalError),
+    ):
+        search_chunks(conn, "防抖", "key", "url", "model", 2, 2)
+
+
+def test_search_chunks_reuses_a_question_vector_instead_of_embedding_again() -> None:
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchall.side_effect = [[(1,)], [(1, "React", "react.md", "Hooks", "useEffect", 0.1)]]
+    with patch("knowledge_assistant.ai.retrieval.search.embed_texts") as embed:
+        search_chunks(
+            conn, "防抖", "key", "url", "model", 2, 2, hybrid=False, question_vector=[0.1, 0.2]
+        )
+    embed.assert_not_called()
+    assert cursor.execute.call_args_list[0].args[1][2] == "[0.1,0.2]"
+
+
+def test_build_keyword_query_drops_noise_and_quotes_every_term() -> None:
+    query = build_keyword_query(["or", "and", "或", " ", "！", "or", 'a"b', "tree"])
+    assert query == (
+        'content:"or" OR heading_path:"or" OR content:"and" OR heading_path:"and" '
+        'OR content:"或" OR heading_path:"或" OR content:"ab" OR heading_path:"ab" '
+        'OR content:"tree" OR heading_path:"tree"'
+    )
+    assert build_keyword_query(["。", " "]) == ""
+
+
+def test_reciprocal_rank_fusion_rewards_agreement_between_rankings() -> None:
+    # 9 和 1 都被两路检回，名次靠前的 9 总分更高；
+    # 只被一路检回的 3（第 2 名）排在 2（第 3 名）前面
+    assert reciprocal_rank_fusion([[1, 9, 2], [9, 3, 1]]) == [9, 1, 3, 2]
+    # 只有一路时保持原顺序；输入为空时返回空
+    assert reciprocal_rank_fusion([[5, 4]]) == [5, 4]
+    assert reciprocal_rank_fusion([[], []]) == []
+
+
+def test_reciprocal_rank_fusion_rejects_invalid_k() -> None:
+    with pytest.raises(ValueError):
+        reciprocal_rank_fusion([[1]], k=0)
+
+
+def test_keyword_search_builds_bm25_query_and_returns_scores() -> None:
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchall.return_value = [(7, 2.5), (8, 1.25)]
+    assert search_chunks_by_keyword(conn, 'content:"a"', 5) == [
+        KeywordHit(7, 2.5),
+        KeywordHit(8, 1.25),
+    ]
+    assert cursor.execute.call_args.args == (
+        "SELECT c.chunk_id, paradedb.score(c.ctid) FROM chunks c "
+        "WHERE content @@@ %s ORDER BY 2 DESC LIMIT %s",
+        ('content:"a"', 5),
+    )

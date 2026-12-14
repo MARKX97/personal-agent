@@ -87,6 +87,8 @@ def ask_agent(settings: Settings, question: str) -> dict[str, Any]:
                     settings.embedding_model,
                     settings.embedding_dimensions,
                     settings.retrieval_top_k,
+                    settings.retrieval_candidate_pool,
+                    settings.rrf_k,
                 )
 
         chunks = retry_tool(search)

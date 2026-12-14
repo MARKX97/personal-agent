@@ -10,6 +10,8 @@ class HealthStatus:
 
     database_connected: bool
     pgvector_enabled: bool
+    # BM25 关键词索引是否已建立；混合检索依赖它，由 make smoke 单独检查
+    keyword_search_enabled: bool
 
     @property
     def ok(self) -> bool:

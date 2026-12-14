@@ -5,12 +5,34 @@ from typing import Any
 import psycopg
 
 VECTOR_EXTENSION = "vector"
+SEARCH_EXTENSION = "pg_search"
+KEYWORD_INDEX = "idx_chunks_bm25"
+# 查询词与建索引必须用同一种分词器；分词在数据库一端完成
+KEYWORD_TOKENIZER = "chinese_compatible"
 
 
 def ensure_extensions(conn: psycopg.Connection[Any]) -> None:
     """启用项目所需的扩展。可重复调用：已启用时不会重复创建。"""
     with conn.cursor() as cur:
         cur.execute(f"CREATE EXTENSION IF NOT EXISTS {VECTOR_EXTENSION}")
+        cur.execute(f"CREATE EXTENSION IF NOT EXISTS {SEARCH_EXTENSION}")
+
+
+def ensure_keyword_index(conn: psycopg.Connection[Any]) -> None:
+    """在 chunks 表上创建 BM25 索引（正文和标题路径两个字段）。已存在时跳过。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            f"CREATE INDEX IF NOT EXISTS {KEYWORD_INDEX} ON chunks "
+            f"USING paradedb (chunk_id, (content::pdb.{KEYWORD_TOKENIZER}), "
+            f"(heading_path::pdb.{KEYWORD_TOKENIZER}))"
+        )
+
+
+def has_keyword_index(conn: psycopg.Connection[Any]) -> bool:
+    """BM25 索引是否已建立。"""
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM pg_indexes WHERE indexname = %s", (KEYWORD_INDEX,))
+        return cur.fetchone() is not None
 
 
 def ensure_tables(conn: psycopg.Connection[Any], embedding_model: str, dimensions: int) -> None:
@@ -65,3 +87,4 @@ def ensure_tables(conn: psycopg.Connection[Any], embedding_model: str, dimension
         )
         cur.execute("ALTER TABLE documents ALTER COLUMN embedding_model SET NOT NULL")
         cur.execute("ALTER TABLE documents ALTER COLUMN embedding_dimensions SET NOT NULL")
+        ensure_keyword_index(conn)
