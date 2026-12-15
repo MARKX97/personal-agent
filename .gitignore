@@ -13,6 +13,8 @@ htmlcov/
 
 # 工具本地数据
 .workbuddy/
+.qoder/
+.playwright-cli/
 .DS_Store
 
 # 语料：个人笔记，不进公开仓库
