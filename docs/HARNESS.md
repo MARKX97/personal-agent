@@ -64,6 +64,8 @@
 | 测试中覆盖 FastAPI 依赖后行为不对 | `dependency_overrides` 要求提供"返回检查函数的函数"，而不是检查结果本身 | 参照 `backend/tests/test_health.py` 的写法 |
 | 本机有 `backend/.env` 后，"缺少 `DATABASE_URL` 应报错"的测试失败 | pydantic-settings 会自动读取当前目录的 `.env` | 测试中统一用 `Settings(_env_file=None)`，让测试结果只取决于测试里设置的环境变量 |
 | 终端里的 `python3` 不是项目的解释器 | 它是 WorkBuddy 自带的 Python，不属于项目 | 所有 Python 命令都通过 `uv run` 执行（`make` 目标已经这样处理） |
+| 前端测试报 `ERR_REQUIRE_ESM`（html-encoding-sniffer）或 undici 的 `Cannot read properties of undefined (reading 'bind')` | 终端默认 Node 太老（本机默认 20.13.1）：Vite 8 要求 ≥20.19，jsdom 31 的依赖是纯 ESM，undici 8 要求 ≥22.19 | 前端命令统一用 `frontend/.nvmrc` 钉住的 Node（22.24.0，`nvm install` 安装）；Makefile 的前端目标已把该版本放进 PATH，不依赖终端默认 node，也不改机器全局默认 |
+| Docker 引擎起不来，`docker.sock` 不存在，backend 日志里有 `no space left on device` | 本机磁盘满了，Docker 虚拟机无法写入；界面无响应时 `osascript quit` 和 SIGTERM 都可能卡住 | 先 `df -h` 确认磁盘；清理可再生缓存腾出空间（删除前经 Mark 确认）；卡死的 backend 用 `kill -9` 结束后重新 `open -a Docker`。拉不下 Docker Hub 镜像时走 DaoCloud 镜像源（见 `docs/ARCHITECTURE.md` 3.5） |
 | 换数据库镜像后，启用 `pg_search` 报错 "must be loaded via shared_preload_libraries" | 数据卷里保留着旧镜像生成的 `postgresql.conf`，换镜像不会更新它 | 用 `docker compose up -d` 启动数据库，compose 里的启动参数会强制预加载；直接 `docker run` 或改过 compose 的 `command` 时才会复发 |
 | 在事务里 `DROP INDEX idx_chunks_bm25` 再回滚，关键词索引没有恢复 | ParadeDB 索引的删除不随事务回滚（实测），不能用"先删再回滚"的方式验证索引缺失时的行为 | 验证回退逻辑用 mock 测试；索引真的丢了就重跑 `make ingest`（内容不变时全部跳过，只补索引） |
 | 换数据库镜像后，连接数据库时提示 collation version mismatch | 新镜像的操作系统的文字排序规则版本更新了，已有的文本索引可能与新规则不一致 | 先 `REINDEX DATABASE yuque_rag;`，再 `ALTER DATABASE yuque_rag REFRESH COLLATION VERSION;` |

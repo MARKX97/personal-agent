@@ -1,0 +1,94 @@
+@import 'tailwindcss';
+@plugin '@tailwindcss/typography';
+
+/* 设计约定（见 docs/ARCHITECTURE.md 5.9）：灰蓝中性色 + 蓝色强调色。
+   组件里只用这些语义化的名字，不直接写色值。 */
+@theme {
+  --color-canvas: #f8fafc;
+  --color-surface: #ffffff;
+  --color-ink: #1e293b;
+  --color-ink-muted: #64748b;
+  --color-line: #e2e8f0;
+  --color-accent: #2563eb;
+  --color-accent-strong: #1d4ed8;
+  --color-danger: #dc2626;
+  --color-danger-surface: #fef2f2;
+  --color-danger-line: #fecaca;
+
+  /* 中文界面用系统中文字体，不从外部加载字体 */
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+    'Noto Sans SC', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+}
+
+html {
+  font-family: var(--font-sans);
+  -webkit-text-size-adjust: 100%;
+}
+
+/* 回答里的 Markdown：去掉 prose 自带的首尾外边距，字号和行高由容器控制 */
+.markdown {
+  font-size: 1rem;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+/* 引用标记 [n]：显示成小标签，点击跳到对应的引用卡片 */
+.citation-marker {
+  display: inline-block;
+  margin: 0 0.15em;
+  padding: 0 0.4em;
+  border-radius: 0.375rem;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 0.75em;
+  font-weight: 600;
+  line-height: 1.6;
+  text-decoration: none;
+  vertical-align: 0.15em;
+  transition: background-color 150ms ease-out;
+}
+
+.citation-marker:hover {
+  background: #dbeafe;
+}
+
+.citation-marker:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+/* 行内代码：只作用于代码块之外的 code。代码块里的 code 不加背景和内边距，否则每行都会套上一条浅色底 */
+.markdown :not(pre) > code {
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  background: #f1f5f9;
+  font-size: 0.875em;
+  font-weight: 500;
+}
+
+.markdown pre code {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+}
+
+/* 代码块里的内容不要被上面的 anywhere 换行规则拆开，超出宽度时横向滚动 */
+.markdown pre,
+.markdown code {
+  overflow-wrap: normal;
+}
+
+.markdown pre {
+  overflow-x: auto;
+}

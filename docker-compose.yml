@@ -23,6 +23,10 @@ services:
 
   app:
     build: ./backend
+    # 模型和 embedding 的密钥来自不入库的 backend/.env（D-033）。
+    # environment 的优先级高于 env_file，所以数据库地址仍是下面这个指向 db 服务的内容
+    env_file:
+      - backend/.env
     environment:
       DATABASE_URL: postgresql://yuque:yuque@db:5432/yuque_rag
     ports:
@@ -32,6 +36,21 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  frontend:
+    # 编译前端静态文件，由 nginx 托管；/api 和 /health 转发给 app（规则见 frontend/nginx.conf）
+    build: ./frontend
+    # 本机 8080 已被占用，映射到 8088；只绑定本机回环地址
+    ports:
+      - "127.0.0.1:8088:8080"
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
       interval: 5s
       timeout: 3s
       retries: 20

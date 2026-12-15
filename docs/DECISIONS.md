@@ -52,6 +52,11 @@
 | D-030 | 12-15 | M6 上下文预算 16,000 token、先截短最旧证据、加入多轮对话历史、运行与成本记入数据库表 | 已确认 | 高 |
 | D-031 | 12-15 | 模型和 embedding 的单次请求超时设为 60 秒（`REQUEST_TIMEOUT_SECONDS`） | 已确认 | 中 |
 | D-032 | 12-15 | M6 代码审查修正：用量按每次调用累计、费用汇总按北京时间自然日、模型超时返回 504 | 已确认 | 中 |
+| D-033 | 12-15 | M7 不做流式输出；前端开发用 Vite、部署用 compose 里的 nginx 容器；应用容器的密钥用 `env_file` 指向 `backend/.env` | 部分已修订 → D-034（lint 改为 oxlint）、D-035（包管理改为 pnpm）；其余不变 | 高 |
+| D-034 | 12-15 | M7 前端 lint 用 oxlint，不用 ESLint；TypeScript 保持 7.0 | 已确认 | 高 |
+| D-035 | 12-15 | 前端包管理改用 pnpm（corepack 钉住版本），删除 package-lock.json，锁定文件为 pnpm-lock.yaml | 已确认 | 高 |
+| D-036 | 12-15 | Docker 构建内的 pnpm 安装关闭 minimumReleaseAge（新包 24 小时限制），本机策略不变 | 已确认 | 中 |
+| D-037 | 12-16 | M7 代码审查修正：等待期间提交不清空草稿，重试结果插回原位置 | 已确认 | 高 |
 
 ---
 
@@ -421,4 +426,69 @@
 - **过程**：Mark 让 AI 用代码审查技能检查 M6 的全部改动，AI 报告 2 个 P2 和 3 个 P3，Mark 决定全部修复。轮次：1 次。
 - **影响**：`BudgetedChatModel` 多一个用量回调；汇总接口在跨天边界附近的返回结果与之前不同；超时响应的状态码从 502 变为 504。
 - **代价**：没有新增代价。
+- **可逆性**：高。
+
+### D-033 M7 不做流式输出，前端开发用 Vite、部署用 nginx 容器，应用容器的密钥用 `env_file` 指向 `backend/.env`
+
+- **状态**：部分已修订（2026-12-15，第 4 条中的 lint 工具由 D-034 改为 oxlint，包管理由 D-035 改为 pnpm，原文保留；其余各条不变）
+- **决策**：
+  1. M7 不做流式输出。界面直接使用现有的 `POST /api/ask`（整次问答结束后一次性返回回答、引用、工具调用记录和用量），等待期间显示加载状态。
+  2. 前端开发时用 Vite 开发服务器（`make dev`，本机 5173 端口，`/api` 和 `/health` 的请求代理到后端 8000 端口）。部署时在 `docker-compose.yml` 中增加 `frontend` 服务，由 nginx 托管构建出的静态文件，并把 `/api` 和 `/health` 转发给应用容器。后端不托管静态文件。
+  3. 应用容器的模型密钥：在 `docker-compose.yml` 的 `app` 服务中用 `env_file` 指向不入库的 `backend/.env`。`environment` 里的 `DATABASE_URL` 优先级更高，容器仍然连接 `db` 服务，而不是 `.env` 里的本机地址。
+  4. 前端工程用 Vite + React + TypeScript + Tailwind，依赖用 npm 管理（本机没有 pnpm）。类型检查（`tsc`）、lint（ESLint）、格式检查（Prettier）和组件测试（Vitest）接入 `make check`，`make install` 同时安装前后端依赖。
+- **理由**：
+  - 第 1 条：流式输出需要把后端改成 SSE 分段推送，并调整运行记录的写入时机，范围超出“界面”这个里程碑。单次问答约 8 秒，先接受“等待期间只有加载状态”的体验，把门禁（界面能完成一次问答并展示引用）做扎实。
+  - 第 2 条：由 nginx 托管静态文件，后端代码不需要改动，和 D-011 定下的 `frontend/` 加 `backend/` 两个顶级目录的结构一致；由后端托管则要在 Python 项目里加入静态文件相关的代码。
+  - 第 3 条：不新增密钥副本，只有 `backend/.env` 一份来源；之前容器只拿到了数据库地址，容器内的问答接口因为缺少密钥返回 400。
+  - 第 4 条：按 Harness 的原则，前端和后端一样接受机器检查，不靠自觉。
+- **过程**：AI 按 5.9 节列出三项“开始前需确认”事项（是否流式、前端单独启动还是由后端提供、容器密钥怎样提供），并逐项给出建议；第一次询问 Mark 未及时回复，AI 按 `docs/HARNESS.md` 的约定停下来等确认；Mark 回复“按建议”。轮次：1 次。
+- **影响**：新增 `frontend/` 目录、`make dev`、`make check` 中的前端检查；`docker-compose.yml` 新增 `frontend` 服务，`app` 服务增加 `env_file`；`make db-up` 之后访问 http://127.0.0.1:8080 即可使用界面（8000 端口仍是后端接口）。（实现时发现本机 8080 已被占用，界面端口改为 8088，记录在 `docs/ARCHITECTURE.md` 3.5。）
+- **代价**：不做流式，长问答的等待期间看不到进度；以后要做流式需要改后端接口和运行记录的写入时机。nginx 方案多一个容器，开发（Vite 代理）和部署（nginx）的转发规则要在两处维护。`env_file` 会把 `.env` 里的所有变量都传给容器，靠 `environment` 覆盖数据库地址；如果以后删掉 `environment` 里的 `DATABASE_URL`，容器会错误地连接本机地址。
+- **可逆性**：高（四条都是配置和目录层面的改动，不涉及数据）。
+
+### D-034 M7 前端 lint 用 oxlint，不用 ESLint；TypeScript 保持 7.0
+
+- **状态**：已确认（2026-12-15）；修订 D-033 第 4 条中的 lint 工具
+- **决策**：前端的 lint 用脚手架自带的 oxlint，类型检查用 `tsc`，格式检查用 Prettier，三者都接入 `make check`。TypeScript 保持脚手架默认的 7.0，不降级。D-033 的其余各条不变。
+- **理由**：
+  - ESLint 的 TypeScript 插件 `typescript-eslint` 支持的 TypeScript 范围是 `>=4.8.4 <6.1.0`，与 TypeScript 7.0 不能搭配。要用 ESLint 就得把 TypeScript 降到 5.x。
+  - oxlint 已经是脚手架的一部分，不需要新增依赖，检查速度也比 ESLint 快。
+  - D-033 写 ESLint，是为了“前端和后端一样接受机器检查”，具体用哪个 lint 工具不是目的。
+- **过程**：AI 发现 `typescript-eslint` 与 TypeScript 7.0 不兼容，准备按 D-033 保留 ESLint 并把 TypeScript 降到 5.9；Mark 回复“用 Oxlint”。轮次：1 次。
+- **影响**：`frontend/package.json` 的 lint 脚本是 oxlint，配置在 `frontend/.oxlintrc.json`；Prettier 负责格式。
+- **代价**：oxlint 的规则比 ESLint 生态少，部分依赖类型信息的 ESLint 规则用不了；项目目前用到的规则（React hooks 规则等）oxlint 都支持。
+- **可逆性**：高（换 lint 工具只改 `package.json` 和配置文件）。
+
+### D-035 前端包管理改用 pnpm，删除 package-lock.json
+
+- **状态**：已确认（2026-12-15）；修订 D-033 第 4 条中的包管理工具
+- **决策**：前端依赖改用 pnpm 管理，版本用 corepack 钉在 `package.json` 的 `packageManager` 字段（pnpm@12.29.0）。删除 `package-lock.json`，锁定文件换成 `pnpm-lock.yaml`（入 git）。`make install`、`make check`、`make dev` 和 `frontend/Dockerfile` 里的 npm 命令全部换成 pnpm。D-033 的其余各条不变。
+- **理由**：Mark 指定用 pnpm。D-033 当时写 npm 是因为本机没有可用的 pnpm；现在通过 Node 自带的 corepack 安装并钉住版本，不再受"本机装没装"的限制。pnpm 的硬链接存储省磁盘（本机磁盘紧张），安装也更快。
+- **过程**：M7 验证完成后 Mark 提出"不要 package-lock，用 pnpm"。轮次：1 次。
+- **影响**：`frontend/package-lock.json` 删除；新增 `pnpm-lock.yaml`；`package.json` 增加 `packageManager` 字段；Makefile 的前端命令、Dockerfile 构建阶段、README 的命令说明同步更新。容器构建阶段通过 corepack 获取 pnpm，registry 走 npmmirror（与本机 npm 配置一致）。
+- **代价**：多一层 corepack 间接层；corepack 首次使用要下载 pnpm 包体（缓存损坏时需重新下载）。npm 和 pnpm 的 node_modules 布局不同，切换时要删掉旧的 node_modules 重装。
+- **可逆性**：高（换回 npm 只需恢复 package-lock.json 并改回命令，依赖版本不变）。
+
+### D-036 Docker 构建内的 pnpm 安装关闭 minimumReleaseAge
+
+- **状态**：已确认（2026-12-15）
+- **决策**：`frontend/Dockerfile` 里的 `pnpm install --frozen-lockfile` 加 `--config.minimumReleaseAge=0`，只在容器构建内关闭"新发布包须满 24 小时"的限制；本机和 `make install` 的 pnpm 策略保持不变。
+- **理由**：pnpm 12 默认开启 minimumReleaseAge（24 小时）。oxlint 1.98.0 和 vite 8.4.3 于 12-14 中午发布，容器内冷安装触发策略检查失败，挡住前端镜像重建；本机因存储已有缓存未触发。依赖版本由 `pnpm-lock.yaml` 的完整性哈希钉死，且这批版本已在本机通过全部检查和真实浏览器验证，风险可控。备选是等包龄满 24 小时（推迟约 5 小时）或降级 oxlint/vite（改动面更大），Mark 选择关闭容器内限制。
+- **过程**：修复两个前端缺陷后重建镜像被策略拦截；AI 列出三个选项，Mark 选"容器内关闭该限制"。轮次：1 次。
+- **影响**：仅 `frontend/Dockerfile` 一行安装命令；容器内安装不再拦截新发布的包。
+- **代价**：容器构建少一层"新版本冷静期"保护；若锁文件被恶意更新到刚发布的投毒版本，容器内不会拦截（本机安装仍会拦）。锁文件入 git、改动需评审，是主要防线。
+- **可逆性**：高（删掉该参数即恢复默认策略；包龄满 24 小时后也可去掉）。
+
+### D-037 M7 代码审查修正：等待期间提交不清空草稿，重试结果插回原位置
+
+- **状态**：已确认（2026-12-16）
+- **决策**：
+  1. 等待回答期间输入框禁用；表单在这个阶段被提交时既不发送，也不清空输入框里的内容。
+  2. 重试一条出错的消息时，新的结果插回原错误消息的位置，不追加到列表末尾；重试带上的历史只取到那条出错消息之前。
+- **理由**：
+  - 第 1 条：Chrome 里默认提交按钮禁用时，回车触发的 `requestSubmit()` 仍会派发 `submit` 事件。原来的处理函数在等待期间不发送，却无条件清空输入框，使用者趁等待时打的草稿会丢失。只禁用输入框或只加判断都能堵住这条路，两处都做是为了不依赖浏览器的行为。
+  - 第 2 条：出错后可以继续提问，错误消息不一定排在最后。重试的结果如果追加到末尾，会和它的问题隔开，下一轮的历史也会把这对问答当成最新一轮发给后端，打乱多轮对话的时间顺序。
+- **过程**：Mark 让 AI 用代码审查技能检查 M7 和 pnpm 切换的未提交改动，报告 2 个 P2，均在真实浏览器复现；Mark 要求按建议修完。轮次：1 次。
+- **影响**：`frontend/src/App.tsx` 的表单提交处理和输入框，`frontend/src/hooks/useChat.ts` 的重试逻辑；`frontend/src/App.test.tsx` 增加对应用例。
+- **代价**：等待回答期间不能在输入框里打字，只能等回答返回后再输入下一个问题。
 - **可逆性**：高。

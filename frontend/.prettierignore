@@ -1,0 +1,10 @@
+# 构建产物与依赖
+dist/
+node_modules/
+
+# 由 pnpm 生成，不手工格式化
+pnpm-lock.yaml
+
+# 测试与工具的缓存
+coverage/
+.vite/
