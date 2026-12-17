@@ -15,6 +15,7 @@ export interface Citation {
   source_path: string
   heading_path: string
   content: string
+  summary: string
   distance: number
 }
 
@@ -33,7 +34,21 @@ export interface Usage {
   cost: number
 }
 
+export interface PendingAction {
+  tool: string
+  action: string
+  filename: string
+  preview: string
+}
+
+export interface Confirmation {
+  confirmation_id: string
+  actions: PendingAction[]
+}
+
 export interface AskResponse {
+  status: 'completed' | 'pending_confirmation'
+  confirmation: Confirmation | null
   answer: string
   citations: Citation[]
   tool_calls: ToolCall[]
@@ -84,6 +99,27 @@ export async function askQuestion(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ question, history }),
+      signal,
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+    throw new AskError('无法连接后端，请确认后端已启动（make run 或 make db-up）', null)
+  }
+  if (!response.ok) throw await toAskError(response)
+  return (await response.json()) as AskResponse
+}
+
+export async function confirmQuestion(
+  confirmationId: string,
+  approved: boolean,
+  signal?: AbortSignal,
+): Promise<AskResponse> {
+  let response: Response
+  try {
+    response = await fetch('/api/ask/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmation_id: confirmationId, approved }),
       signal,
     })
   } catch (error) {

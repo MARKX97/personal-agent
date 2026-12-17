@@ -1,20 +1,22 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { askQuestion } from './api/ask'
+import { askQuestion, confirmQuestion } from './api/ask'
 import App from './App'
 import { makeResponse } from './test/fixtures'
 
 vi.mock('./api/ask', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./api/ask')>()
-  return { ...actual, askQuestion: vi.fn() }
+  return { ...actual, askQuestion: vi.fn(), confirmQuestion: vi.fn() }
 })
 
 const askMock = vi.mocked(askQuestion)
+const confirmMock = vi.mocked(confirmQuestion)
 
 describe('App', () => {
   beforeEach(() => {
     askMock.mockReset()
+    confirmMock.mockReset()
   })
 
   it('还没有对话时显示欢迎语和示例问题', () => {
@@ -23,6 +25,23 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: '向个人知识库提问' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '手写防抖函数怎么写？' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '新对话' })).toBeDisabled()
+  })
+
+  it('输入为空或只有空白时发送按钮禁用且不会发送', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    const textbox = screen.getByRole('textbox', { name: '问题' })
+    const sendButton = screen.getByRole('button', { name: '发送' })
+
+    expect(sendButton).toBeDisabled()
+    await user.type(textbox, '   ')
+    expect(sendButton).toBeDisabled()
+    await user.keyboard('{Enter}')
+    expect(askMock).not.toHaveBeenCalled()
+
+    await user.clear(textbox)
+    await user.type(textbox, '设计模式')
+    expect(sendButton).toBeEnabled()
   })
 
   it('输入问题并提交后，展示问题、回答和引用', async () => {
@@ -54,7 +73,7 @@ describe('App', () => {
     resolve(makeResponse())
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
     expect(screen.getByRole('textbox', { name: '问题' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
   })
 
   it('等待回答期间触发表单提交，不清空输入框里的草稿', async () => {
@@ -182,6 +201,91 @@ describe('App', () => {
         expect.anything(),
       ),
     )
+  })
+
+  it('危险操作暂停时显示确认卡片，同意后替换为最终回答', async () => {
+    const user = userEvent.setup()
+    askMock.mockResolvedValue(
+      makeResponse({
+        status: 'pending_confirmation',
+        confirmation: {
+          confirmation_id: 'confirm-123',
+          actions: [
+            {
+              tool: 'overwrite_note',
+              action: '覆盖',
+              filename: '防抖.md',
+              preview: '新笔记内容',
+            },
+          ],
+        },
+        answer: '',
+        citations: [],
+      }),
+    )
+    confirmMock.mockResolvedValue(makeResponse({ answer: '已覆盖防抖.md。' }))
+    render(<App />)
+
+    await user.type(screen.getByRole('textbox', { name: '问题' }), '覆盖防抖笔记')
+    await user.keyboard('{Enter}')
+
+    expect(await screen.findByText('需要你的确认')).toBeInTheDocument()
+    expect(screen.getByText('新笔记内容')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '同意' }))
+
+    expect(await screen.findByText('已覆盖防抖.md。')).toBeInTheDocument()
+    expect(confirmMock).toHaveBeenCalledWith('confirm-123', true, expect.anything())
+  })
+
+  it('恢复后遇到第二个危险操作时继续保留确认卡片', async () => {
+    const user = userEvent.setup()
+    askMock.mockResolvedValue(
+      makeResponse({
+        status: 'pending_confirmation',
+        confirmation: {
+          confirmation_id: 'confirm-1',
+          actions: [
+            {
+              tool: 'overwrite_note',
+              action: '覆盖',
+              filename: '第一.md',
+              preview: '第一份内容',
+            },
+          ],
+        },
+        answer: '',
+        citations: [],
+      }),
+    )
+    confirmMock.mockResolvedValue(
+      makeResponse({
+        status: 'pending_confirmation',
+        confirmation: {
+          confirmation_id: 'confirm-2',
+          actions: [
+            {
+              tool: 'delete_note',
+              action: '删除',
+              filename: '第二.md',
+              preview: '第二份内容',
+            },
+          ],
+        },
+        answer: '',
+        citations: [],
+      }),
+    )
+    render(<App />)
+
+    await user.type(screen.getByRole('textbox', { name: '问题' }), '整理笔记')
+    await user.keyboard('{Enter}')
+    await screen.findByText('需要你的确认')
+
+    await user.click(screen.getByRole('button', { name: '同意' }))
+
+    expect(await screen.findByText('第二份内容')).toBeInTheDocument()
+    expect(confirmMock).toHaveBeenCalledWith('confirm-1', true, expect.anything())
   })
 
   it('点击“新对话”清空消息', async () => {

@@ -101,6 +101,46 @@ def test_agent_refuses_when_model_answers_without_evidence(monkeypatch: Any) -> 
     assert result["citations"] == []
 
 
+def test_agent_filters_unused_citations_and_remaps_answer(monkeypatch: Any) -> None:
+    chunks = [
+        RetrievedChunk(1, "JS", "JS.md", "工厂模式", "工厂", 0.1),
+        RetrievedChunk(2, "面试", "面试.md", "阿里元境", "工具化", 0.2),
+        RetrievedChunk(3, "JS", "JS.md", "装饰器模式", "装饰器", 0.3),
+    ]
+    monkeypatch.setattr(service, "get_connection", lambda _: nullcontext(object()))
+    monkeypatch.setattr(service, "search_chunks", lambda *args, **kwargs: chunks)
+
+    class FakeToolCallingModel(GenericFakeChatModel):
+        def bind_tools(self, tools: Any, *, tool_choice: str | None = None, **kwargs: Any) -> Any:
+            return self
+
+    model = FakeToolCallingModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_notes",
+                            "args": {"query": "设计模式"},
+                            "id": "call-search",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(content="装饰器可以增强对象。[3] 工厂用于创建对象。[1]"),
+            ]
+        )
+    )
+    monkeypatch.setattr(service, "ChatOpenAI", lambda **kwargs: model)
+    settings = Settings(database_url="postgresql://localhost/test", chat_api_key="test")
+
+    result = service.ask_agent(settings, "设计模式")
+
+    assert result["answer"] == "装饰器可以增强对象。[1] 工厂用于创建对象。[2]"
+    assert result["citations"] == [chunks[2], chunks[0]]
+
+
 def test_agent_refuses_uncited_answer_when_evidence_exists(monkeypatch: Any) -> None:
     chunk = RetrievedChunk(1, "JS", "JS.md", "异步", "防抖实现", 0.1)
     monkeypatch.setattr(service, "get_connection", lambda _: nullcontext(object()))
@@ -278,7 +318,7 @@ def test_long_conversation_stays_within_budget(monkeypatch: Any) -> None:
     )
     model = install_fake_model(
         monkeypatch,
-        [search_tool_call(index) for index in range(7)] + [AIMessage(content="综合回答 [31] [35]")],
+        [search_tool_call(index) for index in range(7)] + [AIMessage(content="综合回答 [1] [5]")],
     )
     settings = Settings(database_url="postgresql://localhost/test", chat_api_key="test")
     budget = settings.context_token_budget
@@ -307,9 +347,9 @@ def test_long_conversation_stays_within_budget(monkeypatch: Any) -> None:
     )
     assert "已截短" in str(tool_messages[0].content)
     assert str(tool_messages[0].content).startswith("[1] 来源：")
-    # 引用校验用的是未裁剪的完整证据：31、35 号都真实存在
-    assert result["answer"] == "综合回答 [31] [35]"
-    assert len(result["citations"]) == 35
+    # 最终回答只保留实际引用的证据，并按首次出现重编号
+    assert result["answer"] == "综合回答 [1] [2]"
+    assert len(result["citations"]) == 2
 
 
 def test_budget_can_be_lowered_by_configuration(monkeypatch: Any) -> None:

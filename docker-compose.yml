@@ -29,11 +29,14 @@ services:
       - backend/.env
     environment:
       DATABASE_URL: postgresql://yuque:yuque@db:5432/yuque_rag
+      AGENT_NOTES_DIR: /app/agent_notes
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
       db:
         condition: service_healthy
+    volumes:
+      - agent_notes:/app/agent_notes
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 5s
@@ -57,3 +60,4 @@ services:
 
 volumes:
   pgdata:
+  agent_notes:

@@ -1,13 +1,14 @@
-"""Agent 问答 HTTP 接口。"""
+"""Agent 问答 HTTP 接口（含 M8 危险操作的人工确认，D-038）。"""
 
 import logging
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from openai import APITimeoutError
 from pydantic import BaseModel, Field
 
-from knowledge_assistant.ai.agent.service import ask_agent
+from knowledge_assistant.ai.agent.service import ask_agent, confirm_agent
+from knowledge_assistant.ai.retrieval.citations import build_citation_summary
 from knowledge_assistant.api.health import get_settings
 from knowledge_assistant.config import Settings
 from knowledge_assistant.repo.runs import record_run
@@ -30,12 +31,18 @@ class AskRequest(BaseModel):
     history: list[Turn] = Field(default_factory=list, max_length=MAX_HISTORY_TURNS)
 
 
+class ConfirmRequest(BaseModel):
+    confirmation_id: str = Field(min_length=1, max_length=64)
+    approved: bool
+
+
 class Citation(BaseModel):
     chunk_id: int
     title: str
     source_path: str
     heading_path: str
     content: str
+    summary: str
     distance: float
 
 
@@ -55,11 +62,28 @@ class Usage(BaseModel):
     cost: float
 
 
+class PendingAction(BaseModel):
+    """一个待人工确认的危险操作。"""
+
+    tool: str
+    action: str
+    filename: str
+    preview: str
+
+
+class Confirmation(BaseModel):
+    confirmation_id: str
+    actions: list[PendingAction]
+
+
 class AskResponse(BaseModel):
+    # pending_confirmation：危险操作已暂停，等 /api/ask/confirm 确认；此时 answer 为空
+    status: Literal["completed", "pending_confirmation"] = "completed"
+    confirmation: Confirmation | None = None
     answer: str
     citations: list[Citation]
     tool_calls: list[ToolCall]
-    # 运行记录写入失败时为 null
+    # 运行记录写入失败时为 null；待确认的运行在完成后才写记录
     run_id: int | None = None
     usage: Usage
     # 单次模型调用的最大输入 token 数；trimmed_calls 是发生裁剪的模型调用次数
@@ -69,7 +93,6 @@ class AskResponse(BaseModel):
 
 def _record(
     settings: Settings,
-    request: AskRequest,
     result: dict[str, Any],
     citations: list[Citation],
 ) -> int | None:
@@ -78,8 +101,8 @@ def _record(
         return record_run(
             settings.database_url,
             {
-                "question": request.question,
-                "history_turns": len(request.history),
+                "question": result["question"],
+                "history_turns": result["history_turns"],
                 "answer": result["answer"],
                 "model": settings.chat_model,
                 "tool_calls": result["tool_calls"],
@@ -99,6 +122,56 @@ def _record(
         return None
 
 
+def _build_response(settings: Settings, result: dict[str, Any]) -> AskResponse:
+    def citation_value(citation: Any, field: str) -> Any:
+        return getattr(citation, field, None) if hasattr(citation, field) else citation[field]
+
+    def canonical_source_path(path: str) -> str:
+        normalized = path.replace("\\", "/")
+        for marker in ("yuque_docs/", "project_docs/"):
+            if marker in normalized:
+                return marker + normalized.split(marker, 1)[1]
+        return normalized
+
+    citations = [
+        Citation(
+            chunk_id=citation_value(c, "chunk_id"),
+            title=citation_value(c, "title"),
+            source_path=canonical_source_path(citation_value(c, "source_path")),
+            heading_path=citation_value(c, "heading_path"),
+            content=citation_value(c, "content"),
+            summary=build_citation_summary(
+                citation_value(c, "title"),
+                citation_value(c, "heading_path"),
+                citation_value(c, "content"),
+            ),
+            distance=citation_value(c, "distance"),
+        )
+        for c in result["citations"]
+    ]
+    pending = result["status"] == "pending_confirmation"
+    # 待确认的运行还没有最终回答，完成后（confirm 接口返回时）才写运行记录
+    run_id = None if pending else _record(settings, result, citations)
+    return AskResponse(
+        status=result["status"],
+        confirmation=(
+            Confirmation(
+                confirmation_id=result["confirmation_id"],
+                actions=[PendingAction(**action) for action in result["actions"]],
+            )
+            if pending
+            else None
+        ),
+        answer=result["answer"],
+        citations=citations,
+        tool_calls=[ToolCall(**call) for call in result["tool_calls"]],
+        run_id=run_id,
+        usage=Usage(cost=result["cost"], **result["usage"]),
+        max_input_tokens=result["max_input_tokens"],
+        trimmed_calls=result["trimmed_calls"],
+    )
+
+
 @router.post("/api/ask", response_model=AskResponse)
 def ask(request: AskRequest, settings: Annotated[Settings, Depends(get_settings)]) -> AskResponse:
     try:
@@ -111,17 +184,20 @@ def ask(request: AskRequest, settings: Annotated[Settings, Depends(get_settings)
         raise HTTPException(status_code=504, detail="模型响应超时，请稍后重试") from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Agent 暂时无法完成请求") from exc
-    citations = [Citation.model_validate(c, from_attributes=True) for c in result["citations"]]
-    run_id = _record(settings, request, result, citations)
-    return AskResponse(
-        answer=result["answer"],
-        citations=citations,
-        tool_calls=[ToolCall(**call) for call in result["tool_calls"]],
-        run_id=run_id,
-        usage=Usage(
-            cost=result["cost"],
-            **result["usage"],
-        ),
-        max_input_tokens=result["max_input_tokens"],
-        trimmed_calls=result["trimmed_calls"],
-    )
+    return _build_response(settings, result)
+
+
+@router.post("/api/ask/confirm", response_model=AskResponse)
+def confirm(
+    request: ConfirmRequest, settings: Annotated[Settings, Depends(get_settings)]
+) -> AskResponse:
+    """确认或拒绝待确认的危险操作，恢复运行。同意则执行，拒绝则文件不改动。"""
+    try:
+        result = confirm_agent(request.confirmation_id, request.approved)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="确认请求不存在或已过期，请重新提问") from exc
+    except APITimeoutError as exc:
+        raise HTTPException(status_code=504, detail="模型响应超时，请稍后重试") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Agent 暂时无法完成请求") from exc
+    return _build_response(settings, result)

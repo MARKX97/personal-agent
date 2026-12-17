@@ -3,6 +3,7 @@
 import re
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+HEADING_EMPHASIS_RE = re.compile(r"^(\*{1,2}|_{1,2})(.+?)\1$")
 MAX_CHUNK_CHARS = 1200
 
 
@@ -25,7 +26,7 @@ def _split_long_paragraph(paragraph: str) -> list[str]:
 def chunk_markdown(content: str) -> list[tuple[str, str]]:
     """返回 (标题路径, 正文)；长段落按空行分组，不截断单段代码。"""
     sections: list[tuple[str, list[str]]] = []
-    headings: list[str] = []
+    headings: list[tuple[int, str]] = []
     current_path = ""
     lines: list[str] = []
     fence: str | None = None
@@ -45,9 +46,13 @@ def chunk_markdown(content: str) -> list[tuple[str, str]]:
             if lines:
                 sections.append((current_path, lines))
             level = len(match.group(1))
-            headings = headings[: level - 1]
-            headings.append(match.group(2).strip())
-            current_path = " / ".join(headings)
+            heading = match.group(2).strip()
+            heading = HEADING_EMPHASIS_RE.sub(r"\2", heading)
+            headings = [
+                (heading_level, title) for heading_level, title in headings if heading_level < level
+            ]
+            headings.append((level, heading))
+            current_path = " / ".join(title for _, title in headings)
             lines = []
         else:
             lines.append(line)

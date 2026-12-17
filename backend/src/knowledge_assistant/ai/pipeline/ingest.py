@@ -60,9 +60,16 @@ def ingest(
                 cur.execute(
                     "SELECT d.doc_id, d.content_hash, d.version, d.embedding_model, "
                     "d.embedding_dimensions, d.image_ocr_hash, EXISTS (SELECT 1 FROM chunks c "
-                    "WHERE c.doc_id=d.doc_id AND char_length(c.content) > %s) "
-                    "FROM documents d WHERE source_path = %s",
-                    (MAX_CHUNK_CHARS, doc.source_path),
+                    "WHERE c.doc_id=d.doc_id AND char_length(c.content) > %s), d.source_path "
+                    "FROM documents d "
+                    "WHERE d.source_path = %s OR d.source_path LIKE %s "
+                    "ORDER BY (d.source_path = %s) DESC LIMIT 1",
+                    (
+                        MAX_CHUNK_CHARS,
+                        doc.source_path,
+                        f"%/{doc.source_path}",
+                        doc.source_path,
+                    ),
                 )
                 prior = cur.fetchone()
             content_changed = prior is not None and prior[1] != doc.content_hash
@@ -70,6 +77,7 @@ def ingest(
                 prior[3] != settings.embedding_model or prior[4] != settings.embedding_dimensions
             )
             oversized_chunks = prior is not None and prior[6]
+            source_path_changed = prior is not None and prior[7] != doc.source_path
             contains_images = has_markdown_images(doc.content)
             should_run_ocr = contains_images and (
                 prior is None
@@ -77,6 +85,7 @@ def ingest(
                 or embedding_changed
                 or oversized_chunks
                 or prior[5] is None
+                or source_path_changed
             )
             image_ocr = (
                 ocr_markdown_images(doc.content, settings.ocr_languages) if should_run_ocr else None
@@ -96,7 +105,7 @@ def ingest(
                 and image_ocr
                 and image_ocr.failures
                 and not content_changed
-                and (embedding_changed or oversized_chunks)
+                and (embedding_changed or oversized_chunks or source_path_changed)
             ):
                 skipped += 1
                 continue
@@ -106,8 +115,53 @@ def ingest(
                 and not embedding_changed
                 and not oversized_chunks
                 and not image_ocr_changed
+                and (not source_path_changed or not contains_images)
             ):
-                skipped += 1
+                parts = chunk_markdown(doc.content)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT chunk_index, heading_path, content FROM chunks "
+                        "WHERE doc_id=%s ORDER BY chunk_index",
+                        (prior[0],),
+                    )
+                    stored_chunks = cur.fetchall()
+                heading_updates: list[tuple[str, int]] = []
+                stored_index = 0
+                for heading, content in parts:
+                    match_index = next(
+                        (
+                            index
+                            for index in range(stored_index, len(stored_chunks))
+                            if stored_chunks[index][2] == content
+                        ),
+                        None,
+                    )
+                    if match_index is None:
+                        continue
+                    chunk_index, stored_heading, _ = stored_chunks[match_index]
+                    if stored_heading != heading:
+                        heading_updates.append((heading, chunk_index))
+                    stored_index = match_index + 1
+                if heading_updates or source_path_changed:
+                    with conn.transaction(), conn.cursor() as cur:
+                        if heading_updates:
+                            cur.executemany(
+                                "UPDATE chunks SET heading_path=%s "
+                                "WHERE doc_id=%s AND chunk_index=%s",
+                                [
+                                    (heading, prior[0], chunk_index)
+                                    for heading, chunk_index in heading_updates
+                                ],
+                            )
+                        if source_path_changed:
+                            cur.execute(
+                                "UPDATE documents SET source_path=%s, synced_at=now() "
+                                "WHERE doc_id=%s",
+                                (doc.source_path, prior[0]),
+                            )
+                    updated += 1
+                else:
+                    skipped += 1
                 continue
             indexed_content = image_ocr.content if image_ocr else doc.content
             parts = chunk_markdown(indexed_content)
@@ -138,13 +192,14 @@ def ingest(
                 if prior:
                     doc_id, version = prior[0], prior[2]
                     cur.execute(
-                        "UPDATE documents SET title=%s, source_type=%s, content_hash=%s, "
-                        "version=%s, embedding_model=%s, embedding_dimensions=%s, "
-                        "image_ocr_hash=%s, "
-                        "synced_at=now() WHERE doc_id=%s",
+                        "UPDATE documents SET title=%s, source_type=%s, "
+                        "source_path=%s, content_hash=%s, version=%s, "
+                        "embedding_model=%s, embedding_dimensions=%s, "
+                        "image_ocr_hash=%s, synced_at=now() WHERE doc_id=%s",
                         (
                             doc.title,
                             doc.source_type,
+                            doc.source_path,
                             doc.content_hash,
                             version + int(content_changed),
                             settings.embedding_model,

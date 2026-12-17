@@ -7,6 +7,7 @@ export const MAX_HISTORY_TURNS = 50
 export type ChatMessage =
   | { id: string; role: 'user'; question: string }
   | { id: string; role: 'assistant'; question: string; response: AskResponse }
+  | { id: string; role: 'confirmation'; question: string; response: AskResponse }
   | { id: string; role: 'error'; question: string; message: string }
 
 /** 从已完成的消息里拼出下一轮要带的历史（出错的轮次没有回答，不带入） */
@@ -30,6 +31,11 @@ const TOOL_LABELS: Record<string, string> = {
   search_notes: '检索笔记',
   list_notes: '列出文档',
   read_section: '读取段落',
+  list_agent_notes: '列出本地笔记',
+  create_note: '新建笔记',
+  append_note: '追加笔记',
+  overwrite_note: '覆盖笔记',
+  delete_note: '删除笔记',
 }
 
 /** 工具名显示成中文；遇到没登记的工具名就原样显示 */

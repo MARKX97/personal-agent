@@ -3,7 +3,12 @@ from unittest.mock import MagicMock, patch
 import psycopg
 import pytest
 
-from knowledge_assistant.ai.retrieval.citations import format_evidence, validate_citations
+from knowledge_assistant.ai.retrieval.citations import (
+    build_citation_summary,
+    format_evidence,
+    select_answer_citations,
+    validate_citations,
+)
 from knowledge_assistant.ai.retrieval.fusion import (
     build_keyword_query,
     reciprocal_rank_fusion,
@@ -22,8 +27,26 @@ def test_format_evidence_assigns_local_citation_numbers() -> None:
     assert "[2] 来源：React / Hooks" in evidence
 
 
+def test_build_citation_summary_prefers_readable_prose_before_code() -> None:
+    summary = build_citation_summary(
+        "项目经历",
+        "从0搭建项目 / 框架 / 主应用使用简单的订阅发布模式",
+        "```javascript\nclass EventBus {}\n```",
+    )
+    assert summary == ("项目经历 · 主应用使用简单的订阅发布模式：包含代码示例或结构化片段。")
+
+
 def test_validate_citations_accepts_only_retrieved_evidence() -> None:
     assert validate_citations("结论 [1]，补充 [2]", 2) == [1, 2]
+
+
+def test_select_answer_citations_filters_unused_and_remaps_numbers() -> None:
+    chunks = [_chunk(10), _chunk(11), _chunk(12)]
+
+    answer, selected = select_answer_citations("先看 [3]，再看 [1]。", chunks)
+
+    assert answer == "先看 [1]，再看 [2]。"
+    assert [chunk.chunk_id for chunk in selected] == [12, 10]
 
 
 @pytest.mark.parametrize("answer", ["结论 [0]", "结论 [3]", "没有引用"])

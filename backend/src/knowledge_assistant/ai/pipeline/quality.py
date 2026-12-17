@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MIN_DOCUMENT_CHARS = 200
+SOURCE_ROOTS = {"yuque": "yuque_docs", "github": "project_docs"}
 
 
 @dataclass(frozen=True)
@@ -31,7 +32,18 @@ def load_documents(
     if not root.exists():
         return accepted, [RejectedDocument(root.as_posix(), "目录不存在")]
     for path in sorted(root.rglob("*.md")):
-        relative = path.as_posix()
+        try:
+            relative = path.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            relative = path.resolve().as_posix()
+        source_root = SOURCE_ROOTS.get(source_type)
+        if (
+            source_root
+            and not Path(relative).is_absolute()
+            and relative != source_root
+            and not relative.startswith(f"{source_root}/")
+        ):
+            relative = f"{source_root}/{relative}"
         try:
             raw = path.read_bytes()
             content = raw.decode("utf-8")

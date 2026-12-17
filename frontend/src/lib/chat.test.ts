@@ -15,6 +15,8 @@ function assistant(id: string, question: string): ChatMessage {
     role: 'assistant',
     question,
     response: {
+      status: 'completed',
+      confirmation: null,
       answer: `${question}的回答`,
       citations: [],
       tool_calls: [],

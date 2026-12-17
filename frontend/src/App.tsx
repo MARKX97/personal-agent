@@ -1,5 +1,5 @@
-import { BookOpen, LoaderCircle, RotateCcw, Send, TriangleAlert } from 'lucide-react'
-import { useEffect, useRef, type FormEvent, type KeyboardEvent } from 'react'
+import { BookOpen, Check, LoaderCircle, RotateCcw, Send, TriangleAlert, X } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import type { AskResponse } from './api/ask'
 import { CitationList } from './components/CitationList'
 import { MarkdownAnswer } from './components/MarkdownAnswer'
@@ -41,6 +41,59 @@ function AssistantMessage({ response }: { response: AskResponse }) {
         输出 {formatTokens(response.usage.output_tokens)} token · 费用{' '}
         {formatCost(response.usage.cost)}
       </p>
+    </li>
+  )
+}
+
+function ConfirmationMessage({
+  response,
+  disabled,
+  onConfirm,
+}: {
+  response: AskResponse
+  disabled: boolean
+  onConfirm: (approved: boolean) => void
+}) {
+  const confirmation = response.confirmation
+  if (!confirmation) return null
+  return (
+    <li className="rounded-2xl rounded-bl-md border border-accent/30 bg-surface p-4 shadow-sm">
+      <p className="text-sm font-semibold text-ink">需要你的确认</p>
+      <p className="mt-1 text-sm text-ink-muted">这个操作会修改本地笔记，请确认是否继续。</p>
+      <ul className="mt-3 space-y-3">
+        {confirmation.actions.map((action) => (
+          <li key={`${action.tool}-${action.filename}`} className="rounded-xl bg-canvas p-3">
+            <p className="text-sm font-medium text-ink">
+              {action.action}：<span className="break-all">{action.filename}</span>
+            </p>
+            {action.preview && (
+              <pre className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-surface p-2 text-xs text-ink">
+                {action.preview}
+              </pre>
+            )}
+          </li>
+        ))}
+      </ul>
+      <div className="mt-3 flex justify-end gap-2">
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onConfirm(false)}
+          className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-sm font-medium text-ink transition-colors duration-150 hover:bg-canvas disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <X aria-hidden="true" className="size-4" />
+          拒绝
+        </button>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onConfirm(true)}
+          className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <Check aria-hidden="true" className="size-4" />
+          同意
+        </button>
+      </div>
     </li>
   )
 }
@@ -94,9 +147,10 @@ function PendingMessage() {
 }
 
 function App() {
-  const { messages, pending, send, retry, reset } = useChat()
+  const { messages, pending, send, retry, confirm, reset } = useChat()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const listEndRef = useRef<HTMLDivElement>(null)
+  const [draft, setDraft] = useState('')
 
   // 有新消息时滚到底部；系统设置了“减少动态效果”时直接跳转，不做平滑滚动
   useEffect(() => {
@@ -114,7 +168,10 @@ function App() {
     if (pending) return
     const textarea = textareaRef.current
     if (!textarea) return
-    send(textarea.value)
+    const question = textarea.value.trim()
+    if (!question) return
+    send(question)
+    setDraft('')
     textarea.value = ''
   }
 
@@ -136,7 +193,10 @@ function App() {
           </p>
           <button
             type="button"
-            onClick={reset}
+            onClick={() => {
+              reset()
+              setDraft('')
+            }}
             disabled={pending || messages.length === 0}
             className="ml-auto inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-ink transition-colors duration-150 hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40"
           >
@@ -175,6 +235,15 @@ function App() {
                   return <UserMessage key={message.id} question={message.question} />
                 case 'assistant':
                   return <AssistantMessage key={message.id} response={message.response} />
+                case 'confirmation':
+                  return (
+                    <ConfirmationMessage
+                      key={message.id}
+                      response={message.response}
+                      disabled={pending}
+                      onConfirm={(approved) => confirm(message.id, approved)}
+                    />
+                  )
                 case 'error':
                   return (
                     <ErrorMessage
@@ -203,13 +272,15 @@ function App() {
             rows={2}
             maxLength={MAX_QUESTION_LENGTH}
             placeholder="输入问题，回车发送"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
             disabled={pending}
             onKeyDown={handleKeyDown}
             className="min-h-11 flex-1 resize-none rounded-xl border border-line bg-canvas px-3 py-2.5 text-sm text-ink transition-colors duration-150 placeholder:text-ink-muted focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-40"
           />
           <button
             type="submit"
-            disabled={pending}
+            disabled={pending || !draft.trim()}
             aria-label="发送"
             className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40"
           >

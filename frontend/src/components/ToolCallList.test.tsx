@@ -27,9 +27,10 @@ describe('ToolCallList', () => {
 
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('检索笔记')).toBeInTheDocument()
+    expect(screen.getByText('检索词')).toBeInTheDocument()
     expect(screen.getByText('防抖函数')).toBeInTheDocument()
     expect(screen.getByText('读取段落')).toBeInTheDocument()
-    expect(screen.getByText('（无参数）')).toBeInTheDocument()
+    expect(screen.getByText('未提供文档和章节')).toBeInTheDocument()
   })
 
   it('标题显示调用次数', () => {

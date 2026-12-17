@@ -12,8 +12,11 @@ from knowledge_assistant.api.health import get_settings
 from knowledge_assistant.config import Settings
 
 
-def fake_result(question: str) -> dict[str, Any]:
+def fake_result(question: str, history_turns: int = 0) -> dict[str, Any]:
     return {
+        "status": "completed",
+        "question": question,
+        "history_turns": history_turns,
         "answer": "回答 [1]",
         "citations": [
             {
@@ -53,7 +56,7 @@ def test_ask_endpoint_returns_answer_usage_and_run_id(monkeypatch: Any) -> None:
         settings: Settings, question: str, history: list[dict[str, str]] | None = None
     ) -> dict[str, Any]:
         seen.append((question, history or []))
-        return fake_result(question)
+        return fake_result(question, len(history or []))
 
     monkeypatch.setattr(agent_api, "ask_agent", fake_ask_agent)
     recorded: list[tuple[str, dict[str, Any]]] = []
@@ -253,3 +256,108 @@ def test_ask_endpoint_returns_504_when_the_model_times_out(monkeypatch: Any) -> 
 
     assert response.status_code == 504
     assert "超时" in response.json()["detail"]
+
+
+def pending_result(question: str) -> dict[str, Any]:
+    result = fake_result(question)
+    result.update(
+        status="pending_confirmation",
+        confirmation_id="abc123",
+        actions=[
+            {
+                "tool": "overwrite_note",
+                "action": "覆盖",
+                "filename": "note.md",
+                "preview": "新内容",
+            }
+        ],
+        answer="",
+        citations=[],
+    )
+    return result
+
+
+def test_ask_endpoint_returns_pending_confirmation_without_recording_run(
+    monkeypatch: Any,
+) -> None:
+    settings = Settings(database_url="postgresql://localhost/test")
+    monkeypatch.setattr(
+        agent_api, "ask_agent", lambda settings, question, history=None: pending_result(question)
+    )
+    recorded: list[dict[str, Any]] = []
+
+    def fake_record(url: str, record: dict[str, Any]) -> int:
+        recorded.append(record)
+        return 1
+
+    monkeypatch.setattr(agent_api, "record_run", fake_record)
+
+    with client_with(settings) as client:
+        response = client.post("/api/ask", json={"question": "覆盖笔记"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "pending_confirmation"
+    assert body["confirmation"] == {
+        "confirmation_id": "abc123",
+        "actions": [
+            {
+                "tool": "overwrite_note",
+                "action": "覆盖",
+                "filename": "note.md",
+                "preview": "新内容",
+            }
+        ],
+    }
+    assert body["answer"] == ""
+    # 待确认的运行还没有最终回答，不写运行记录
+    assert body["run_id"] is None
+    assert recorded == []
+
+
+def test_confirm_endpoint_resumes_and_records_run(monkeypatch: Any) -> None:
+    settings = Settings(database_url="postgresql://localhost/test")
+    seen: list[tuple[str, bool]] = []
+
+    def fake_confirm(confirmation_id: str, approved: bool) -> dict[str, Any]:
+        seen.append((confirmation_id, approved))
+        return fake_result("覆盖笔记")
+
+    monkeypatch.setattr(agent_api, "confirm_agent", fake_confirm)
+    recorded: list[dict[str, Any]] = []
+
+    def fake_record(url: str, record: dict[str, Any]) -> int:
+        recorded.append(record)
+        return 9
+
+    monkeypatch.setattr(agent_api, "record_run", fake_record)
+
+    with client_with(settings) as client:
+        response = client.post(
+            "/api/ask/confirm", json={"confirmation_id": "abc123", "approved": True}
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "completed"
+    assert body["confirmation"] is None
+    assert body["run_id"] == 9
+    assert seen == [("abc123", True)]
+    assert recorded[0]["question"] == "覆盖笔记"
+
+
+def test_confirm_endpoint_returns_404_for_unknown_confirmation(monkeypatch: Any) -> None:
+    settings = Settings(database_url="postgresql://localhost/test")
+
+    def missing(confirmation_id: str, approved: bool) -> dict[str, Any]:
+        raise KeyError(confirmation_id)
+
+    monkeypatch.setattr(agent_api, "confirm_agent", missing)
+
+    with client_with(settings) as client:
+        response = client.post(
+            "/api/ask/confirm", json={"confirmation_id": "gone", "approved": False}
+        )
+
+    assert response.status_code == 404
+    assert "过期" in response.json()["detail"]

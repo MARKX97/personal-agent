@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { askQuestion, AskError } from '../api/ask'
+import { askQuestion, confirmQuestion, AskError } from '../api/ask'
 import { buildHistory, type ChatMessage } from '../lib/chat'
 
 function newId(): string {
@@ -14,6 +14,8 @@ export interface UseChatResult {
   send: (question: string) => void
   /** 重试某个出错的问题 */
   retry: (id: string) => void
+  /** 同意或拒绝待确认的危险操作 */
+  confirm: (id: string, approved: boolean) => void
   /** 清空对话 */
   reset: () => void
 }
@@ -58,7 +60,14 @@ export function useChat(): UseChatResult {
       askQuestion(trimmed, history, controller.signal)
         .then((response) => {
           setMessages((prev) =>
-            insertResult(prev, { id: newId(), role: 'assistant', question: trimmed, response }),
+            response.status === 'pending_confirmation'
+              ? insertResult(prev, {
+                  id: newId(),
+                  role: 'confirmation',
+                  question: trimmed,
+                  response,
+                })
+              : insertResult(prev, { id: newId(), role: 'assistant', question: trimmed, response }),
           )
         })
         .catch((error: unknown) => {
@@ -83,6 +92,57 @@ export function useChat(): UseChatResult {
 
   const send = useCallback((question: string) => run(question), [run])
 
+  const confirm = useCallback(
+    (id: string, approved: boolean) => {
+      const target = messages.find((message) => message.id === id)
+      if (target?.role !== 'confirmation' || pendingRef.current) return
+      const confirmationId = target.response.confirmation?.confirmation_id
+      if (!confirmationId) return
+
+      pendingRef.current = true
+      setPending(true)
+      const controller = new AbortController()
+      controllerRef.current = controller
+      confirmQuestion(confirmationId, approved, controller.signal)
+        .then((response) => {
+          setMessages((prev) =>
+            prev.map((message) =>
+              message.id === id
+                ? response.status === 'pending_confirmation'
+                  ? {
+                      id: newId(),
+                      role: 'confirmation',
+                      question: target.question,
+                      response,
+                    }
+                  : { id: newId(), role: 'assistant', question: target.question, response }
+                : message,
+            ),
+          )
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return
+          const message =
+            error instanceof AskError || error instanceof Error
+              ? error.message
+              : '发生未知错误，请重试'
+          setMessages((prev) =>
+            prev.map((item) =>
+              item.id === id
+                ? { id: newId(), role: 'error', question: target.question, message }
+                : item,
+            ),
+          )
+        })
+        .finally(() => {
+          if (controllerRef.current !== controller) return
+          pendingRef.current = false
+          setPending(false)
+        })
+    },
+    [messages],
+  )
+
   const retry = useCallback(
     (id: string) => {
       const target = messages.find((message) => message.id === id)
@@ -95,5 +155,5 @@ export function useChat(): UseChatResult {
     setMessages([])
   }, [])
 
-  return { messages, pending, send, retry, reset }
+  return { messages, pending, send, retry, confirm, reset }
 }

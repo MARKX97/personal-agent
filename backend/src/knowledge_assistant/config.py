@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     embedding_price_per_m_tokens: float = Field(default=0.5, ge=0)
     # 模型和 embedding 接口的单次请求最多等待多少秒，超时按请求失败处理
     request_timeout_seconds: float = Field(default=60, gt=0)
+    # M8 本地写操作：Agent 专用笔记目录（D-038）。相对路径按仓库根目录解析；
+    # 容器部署时由 compose 显式设为 /app/agent_notes 并挂载数据卷
+    agent_notes_dir: str = "agent_notes"
 
     model_config = SettingsConfigDict(
         env_file=".env",

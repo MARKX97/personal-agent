@@ -121,7 +121,7 @@ personal-knowledge-agent/
 | `documents` | `doc_id` PK、`title`、`source_path`、`source_type`（yuque / github）、`content_hash`、`version`、`embedding_model`、`embedding_dimensions`、`image_ocr_hash`、`synced_at` |
 | `chunks` | `chunk_id` PK、`doc_id` FK、`chunk_index`、`heading_path`、`content`、`content_hash`、`embedding vector(N)` |
 
-治理规则：文件级 hash 查重；字符数少于 200 的文档不入库；编码必须为 UTF-8；hash 未变且 embedding 模型与维度未变则跳过；内容变化时 `version` 加 1，模型变化时重建 chunk 但不改变源文档版本。向量维度变化前必须重建 `chunks` 向量列。曾入库的文件变成不合格文档时，删除其旧索引，避免检索到过期内容。`source_type` 标记文档来自语雀笔记还是 GitHub 项目档案，用于回答时标注引用来源、支持按来源过滤。M5 起另有 `idx_chunks_bm25`：建在 `chunks` 表上的 ParadeDB BM25 索引，覆盖 `content` 和 `heading_path`，分词器为 `chinese_compatible`；它由管道建表时自动创建，不是一张表，不改变 `chunks` 的列。M6 起增加 `agent_runs` 表，记录每次问答的运行与成本，字段见 5.8；它由应用启动时自动创建，与文档数据无关。
+治理规则：文件级 hash 查重；字符数少于 200 的文档不入库；编码必须为 UTF-8；`source_path` 使用可信源根目录相对路径（如 `yuque_docs/JS.md`、`project_docs/example.md`）；hash 未变且 embedding 模型与维度未变则跳过；内容变化时 `version` 加 1，模型变化时重建 chunk 但不改变源文档版本。重新切块后若正文与已存 chunk 相同、只有 `heading_path` 变化，则只更新标题路径，不重新生成向量，也不增加文档版本。向量维度变化前必须重建 `chunks` 向量列。曾入库的文件变成不合格文档时，删除其旧索引，避免检索到过期内容。`source_type` 标记文档来自语雀笔记还是 GitHub 项目档案，用于回答时标注引用来源、支持按来源过滤。M5 起另有 `idx_chunks_bm25`：建在 `chunks` 表上的 ParadeDB BM25 索引，覆盖 `content` 和 `heading_path`，分词器为 `chinese_compatible`；它由管道建表时自动创建，不是一张表，不改变 `chunks` 的列。M6 起增加 `agent_runs` 表，记录每次问答的运行与成本，字段见 5.8；它由应用启动时自动创建，与文档数据无关。
 
 ### 3.4 主链路
 
@@ -179,7 +179,7 @@ personal-knowledge-agent/
 | **M5** 混合检索与重排 | 向量加全文检索，RRF 融合，可选重排；确定中文分词方案 | 评估命中率高于 M3 基线，否则不合并  | 高：中文全文检索方案需实测取舍，且涉及索引、融合、评估；结果未达基线可能不合并。 | **已完成（2026-12-14）**：ParadeDB pg_search（`chinese_compatible` 分词 + BM25）+ RRF，未做重排；混合检索 43/44（97.7%），高于向量检索基线 42/44，见 5.7 与 D-029 |
 | **M6** 上下文管理与可观测性 | token 预算、裁剪策略、成本统计 | 长对话测试不超预算；成本可查询  | 中：预算裁剪和成本记录范围较集中，但需处理长上下文与计量准确性。 | 已完成（2026-12-15） |
 | **M7** Web 界面 | `frontend/` 下的 React + Tailwind 聊天界面，展示回答、引用、工具调用记录 | 界面能完成一次问答并展示引用  | 中高：需新增前端工程、接口联调和引用展示，工作跨前后端。 | **已完成（2026-12-15）**：部署（8088）与开发（5173）两条链路均在真实浏览器完成问答并展示引用；多轮、拒答、错误重试、新对话验证通过，见 5.9 |
-| **M8** 本地操作工具 | 低风险写操作，危险操作人工确认 | 未确认的危险操作在测试中被拦截  | 高：权限分级与人工确认属于安全关键流程，边界和失败路径需明确。 | 未开始 |
+| **M8** 本地操作工具 | 低风险写操作，危险操作人工确认 | 未确认的危险操作在测试中被拦截 | 高：权限分级与人工确认属于安全关键流程，边界和失败路径需明确。 | **已完成（2026-12-17）**：路径边界、低风险写、LangGraph interrupt 人工确认、后端恢复接口、前端确认卡片与 Compose 数据卷均已落地；`make check` 全绿 |
 
 **难度为实现阶段的相对预估（低 / 中 / 高），不是工期承诺**；主要按跨层范围、外部依赖、状态/数据一致性、验证复杂度判断。前置条件尚未满足时，实际推进成本可能上升；M1 中 GitHub 档案初稿步骤可与管道实现并行。
 
@@ -198,9 +198,9 @@ personal-knowledge-agent/
   3. GitHub 档案初稿：`backend/scripts/sync_github.py` 通过 gh CLI 读取各仓库的 README、描述、topics、语言构成，在 `project_docs/` 下生成档案初稿；随后由 Mark 人工补写"关键功能实现、应用场景、踩坑"。这一步与第 4–7 步互不依赖，可以并行，补写完成后重跑管道即可。
   4. 登记与质量校验（`ai/pipeline/`）：遍历两个可信源目录，标记来源类型（yuque 或 github），计算每个文件的 content hash。文件级 hash 与已有文档重复、字符数少于 200、编码不是 UTF-8 的文件不入库，并输出被拦下的文件和原因。
   5. 图片文字提取：Markdown 图片链接保留；对 HTTPS 的语雀 CDN 图片调用本地 Tesseract（简体中文 + 英文）做 OCR，识别文字附在原图片引用后并带图片链接。图片下载或 OCR 单项失败时记录原因，不阻断文档入库；图片 OCR 文本随文档 chunk 一起向量化。`make ingest` 在 Docker 容器中运行 OCR，不要求本机安装 Tesseract；Docker 镜像包含运行时和 `chi_sim` 语言数据。
-  6. 切块：按标题层级切分，每个 chunk 记录所属文档、在文档内的序号、标题路径（`heading_path`）；单个 chunk 最多 1200 字符，超长段落继续切分。
+  6. 切块：按 Markdown 标题级别维护祖先路径；遇到同级标题时替换该级及更深标题，避免继承前一个同级标题；标题外围的 Markdown 强调标记不写入 `heading_path`。每个 chunk 记录所属文档、在文档内的序号、标题路径；单个 chunk 最多 1200 字符，超长段落继续切分。
   7. 生成向量：调用通义 text-embedding-v4（OpenAI 兼容接口），把每个 chunk 转成 1024 维向量。
-  8. 入库（`repo/`）：同路径文档的内容 hash 和 embedding 配置都未变、且 OCR 结果已登记则跳过；内容 hash 变化时 `version` 加 1，embedding 配置或首次 OCR 变化时重建 chunk 但保持 `version`；每篇文档单独提交；之前入库的文件变为不合格时删除它的旧索引。
+  8. 入库（`repo/`）：同路径文档的内容 hash 和 embedding 配置都未变、且 OCR 结果已登记则跳过；若源文档重切块后某些 chunk 正文与数据库中相同、但标题路径不同，只更新这些 chunk 的 `heading_path`，不重新生成向量；source_path 变化而文档含图片时，重建 chunk 前必须重新 OCR，OCR 失败则保留旧索引；内容 hash 变化时 `version` 加 1，embedding 配置或首次 OCR 变化时重建 chunk 但保持 `version`；每篇文档单独提交；之前入库的文件变为不合格时删除它的旧索引。
   9. 运行方式：`make ingest` 通过 Docker 扫描两个只读挂载的语料目录并入库；`make sync-github` 单独生成 GitHub 档案初稿，已有档案不会被覆盖。
   10. 测试：切块器、质量校验、图片 OCR 的单元测试；入库幂等性用本机 `.env` 中的 `DATABASE_URL` 验证，覆盖"同一批文件连跑两次"和"修改一个文件"两种情况。
 - **门禁**：切块器、质量校验单元测试通过；同一批文件连续跑两次，两张表的行数不变；修改一个文件后只有该文档的 `version` 加 1；`monorepo.md` 被最小长度规则拦下。
@@ -247,6 +247,7 @@ personal-knowledge-agent/
   4. 运行记录（`observability/`）：每次运行记录工具调用、命中的 chunk 和最终回答。
   5. 测试：Agent 端到端测试；在评估集上运行，记录 Agent 实际检索的命中率；用 7 道无答案题检查 Agent 能否如实回答"不知道"。
 - **HTTP 接口**：由 FastAPI 暴露问答接口，调用 Agent 并返回回答、引用和工具调用记录；M7 前端复用该接口。
+- **引用展示与去重（2026-12-17）**：多次检索时按 `chunk_id` 去重，相同原文只保留一个引用编号；回答生成后只保留正文实际出现的引用编号并按首次出现重编号，未被引用的检索 chunk 不再进入接口引用列表；接口为每条引用额外生成短摘要，优先显示章节前后的解释性文字，代码片段没有解释性文字时明确标为代码或结构化片段；前端按 `source_path` 合并同一文件的引用，文件内保留每条 chunk 的章节、摘要、原文和独立锚点；再展示可折叠的原始 Markdown。
 - **门禁**：Agent 端到端测试通过；工具调用记录完整；评估集上 Agent 实际检索的命中率不低于 M3 基线。
 - **评估实现与当前结果**：`make eval-agent`；脚本支持 `uv --directory backend run python scripts/evaluate_agent.py --unanswerable-only` 单独检查 7 道无答案题，也支持 `--question-id q47` 定向复核单题。评估集 1.0.0 时的结果（2026-12-14）：Agent 检索命中 43/43（100%），7 道无答案题中 6 道以拒答结论开头，q32 未拒答；复核后确认 q32 是评估集标注有误，已改标为有答案（D-028）。评估集 1.1.0、提示词加强后的完整 51 题结果（2026-12-14）：命中 43/44（97.7%），高于 M3 在 1.1.0 上的基线 42/44（95.5%）；7 道无答案题全部以拒答结论开头。未命中的是 q32：这一次 Agent 的多次检索没有取回《HTML》的“dom渲染的性能损耗在哪里”一节，只引用了《浏览器&网络》《面试》里一句话带过的虚拟滚动建议；同一天上一次完整运行取回了《HTML》。该题能否命中取决于模型生成的检索词，列为观察项。Agent 端到端测试、工具调用记录和命中率门禁均通过，M4 已完成。
 - **不做**：不做任何写操作（M8）；不做 token 预算和成本统计（M6）。
@@ -345,7 +346,29 @@ personal-knowledge-agent/
   3. 测试：未确认的危险操作被拦截。
 - **参考素材**：宪法第四节记录的浏览器抓取经历（坐标系偏移、剪贴板权限、按键发到错误窗口），是设计这类工具安全边界的真实案例。
 - **门禁**：未确认的危险操作在测试中被拦截。
-- **开始前需确认**：哪些操作属于低风险写操作，哪些属于危险操作。
+- **开始前需确认**：已于 2026-12-17 确认（D-038）——分级按建议方案，确认交互做后端+前端完整链路。
+- **范围（D-038）**：
+  - 新增 Agent 专用笔记目录 `agent_notes/`（配置项 `AGENT_NOTES_DIR`，相对路径按仓库根目录解析；容器里显式设为 `/app/agent_notes` 并挂载数据卷），写工具只允许操作该目录内的 `.md` 文件，目录不入 git。
+  - 只读：现有三个检索工具，另加 `list_agent_notes`（列出 agent 笔记）。
+  - 低风险写（直接执行）：`create_note` 新建（已存在则报错，不覆盖）、`append_note` 向已有笔记追加（不存在则报错）。
+  - 危险操作（必须人工确认）：`overwrite_note` 覆盖、`delete_note` 删除目录内已有文件。
+  - 一律禁止（确认了也不放行）：写 `yuque_docs/`、`project_docs/`；绝对路径、`..`、符号链接逃逸；非 `.md` 文件。由 `ai/agent/local_ops.py` 的路径校验强制，不靠提示词。
+  - 不做：shell 命令执行、浏览器/GUI 操作类工具；不改检索与评估口径。
+- **实现要点**：
+  - 危险工具在写文件前调用 LangGraph 的 `interrupt` 暂停，图状态由进程内检查点保存；`POST /api/ask` 返回 `status=pending_confirmation`、`confirmation`（含 `confirmation_id` 和操作清单）。`POST /api/ask/confirm` 传 `confirmation_id` 和 `approved` 恢复：同意则执行，拒绝则把"用户拒绝、文件未改动"作为工具结果交回模型继续回答。
+  - 同一批工具调用在恢复时会重放：每个工具按 `tool_call_id` 记录已执行的结果，重放时直接返回缓存，避免低风险写被重复执行。
+  - 待确认运行保存在进程内存（上限 50 个、有效期 1 小时），应用重启后作废，确认接口返回 404；确认结果记入该次运行的 `tool_calls`。
+  - 前端：`useChat` 处理 pending 状态，聊天流中插入确认卡片（操作、目标文件、内容预览、同意/拒绝按钮），确认后原位替换为最终回答；待确认轮次不计入后续历史。
+- **实现**：
+  - `ai/agent/local_ops.py`：`agent_notes/` 根目录解析、相对路径校验、`.md` 后缀限制、符号链接逃逸检查、可信源目录禁写和创建/追加/覆盖/删除操作。
+  - `ai/agent/service.py`：注册 `list_agent_notes`、`create_note`、`append_note`、`overwrite_note`、`delete_note` 工具；覆盖和删除在执行前用 `interrupt` 暂停，用工具调用 ID 缓存并避免恢复重放重复写。
+  - `api/agent.py`：新增 `POST /api/ask/confirm`，pending 结果不提前写 `agent_runs`，确认或拒绝恢复后再记录运行。
+  - 前端：确认卡片和确认接口封装，确认完成后把卡片替换为最终回答；拒绝仍作为正常完成回答呈现。
+  - `docker-compose.yml`：应用挂载 `agent_notes` 命名卷并设置 `AGENT_NOTES_DIR=/app/agent_notes`；`.gitignore` 排除 `agent_notes/`。
+- **验证结果（2026-12-17）**：
+  - 定向后端测试 38 条通过，覆盖新建、追加、覆盖前拦截、同意、拒绝、删除、路径逃逸、重放和过期确认。
+  - 前端确认卡片测试通过；组件测试共 41 条通过。
+  - `make check` 全绿：后端 124 条通过、3 条跳过；前端类型、oxlint、Prettier 和 41 条组件测试通过；mypy、分层依赖和格式检查全部通过。
 
 补齐剩余语料与 M0 并行，由 Mark 手动导出后放入 `yuque_docs/`。GitHub 档案的人工补写在 M1 脚本生成初稿后进行。语料变化后重跑 M1 的管道即可。
 

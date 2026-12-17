@@ -21,6 +21,36 @@ def test_chunk_markdown_tracks_nested_heading_path() -> None:
     assert chunks == [("", "intro"), ("Parent", "text"), ("Parent / Child", "more")]
 
 
+def test_chunk_markdown_resets_same_level_heading_and_normalizes_bold() -> None:
+    chunks = chunk_markdown(
+        "## Some scattered things\nold section\n\n"
+        "## 基础\nbasics\n\n"
+        "### 设计模式\npatterns\n\n"
+        "#### **装饰器模式**\ndecorator"
+    )
+
+    assert [path for path, _ in chunks] == [
+        "Some scattered things",
+        "基础",
+        "基础 / 设计模式",
+        "基础 / 设计模式 / 装饰器模式",
+    ]
+
+
+def test_chunk_markdown_replaces_sibling_and_deeper_headings() -> None:
+    chunks = chunk_markdown(
+        "## A\nfirst\n\n### B\nchild\n\n#### C\ndeep\n\n### D\nsibling\n\n## E\nroot"
+    )
+
+    assert [path for path, _ in chunks] == [
+        "A",
+        "A / B",
+        "A / B / C",
+        "A / D",
+        "E",
+    ]
+
+
 def test_chunk_markdown_splits_long_sections_by_paragraph() -> None:
     chunks = chunk_markdown("## Heading\n" + "a" * 700 + "\n\n" + "b" * 700)
     assert len(chunks) == 2
@@ -116,6 +146,33 @@ def test_load_documents_rejects_short_and_accepts_duplicate_content(tmp_path: Pa
     assert rejected[0].reason == "少于 200 个字符"
 
 
+def test_load_documents_uses_relative_source_path(tmp_path: Path) -> None:
+    source = tmp_path / "yuque_docs" / "项目经历.md"
+    source.parent.mkdir()
+    source.write_text("项目经历" * 100, encoding="utf-8")
+
+    documents, rejected = load_documents(tmp_path, "yuque")
+
+    assert rejected == []
+    assert documents[0].source_path == "yuque_docs/项目经历.md"
+
+
+@pytest.mark.parametrize(
+    ("source_type", "source_root"),
+    [("yuque", "yuque_docs"), ("github", "project_docs")],
+)
+def test_load_documents_prefixes_source_root_when_scanning_it_directly(
+    tmp_path: Path, source_type: str, source_root: str
+) -> None:
+    source = tmp_path / "项目经历.md"
+    source.write_text("项目经历" * 100, encoding="utf-8")
+
+    documents, rejected = load_documents(tmp_path, source_type)
+
+    assert rejected == []
+    assert documents[0].source_path == f"{source_root}/项目经历.md"
+
+
 def test_load_documents_rejects_invalid_utf8(tmp_path: Path) -> None:
     (tmp_path / "bad.md").write_bytes(b"\xff" * 240)
     documents, rejected = load_documents(tmp_path, "github")
@@ -182,9 +239,13 @@ def test_ingest_is_idempotent_and_increments_only_changed_document(tmp_path: Pat
         _env_file=None,
     )
     vector = [0.0] * settings.embedding_dimensions
-    source_paths = (str(first), str(second), str(shortened))
+    source_paths = (
+        "yuque_docs/first.md",
+        "project_docs/second.md",
+        "yuque_docs/shortened.md",
+    )
 
-    def fake_embed(texts: list[str], *_args: object) -> list[list[float]]:
+    def fake_embed(texts: list[str], *_args: object, **_kwargs: object) -> list[list[float]]:
         return [vector[:] for _ in texts]
 
     try:
@@ -199,7 +260,7 @@ def test_ingest_is_idempotent_and_increments_only_changed_document(tmp_path: Pat
                     "UPDATE chunks SET content=repeat('x', 1201) WHERE doc_id = "
                     "(SELECT doc_id FROM documents WHERE source_path=%s) "
                     "AND chunk_index=0",
-                    (str(first),),
+                    (source_paths[0],),
                 )
             repaired = ingest(settings, yuque_dir, github_dir)
             with psycopg.connect(database_url) as conn:
@@ -259,10 +320,12 @@ def test_ingest_commits_each_document_before_processing_the_next(tmp_path: Path)
     first.write_text("## First\n" + "alpha " * 50, encoding="utf-8")
     second.write_text("## Second\n" + "beta " * 50, encoding="utf-8")
     settings = Settings(database_url=database_url, embedding_dimensions=1024, _env_file=None)
-    source_paths = (str(first), str(second))
+    source_paths = ("yuque_docs/a.md", "yuque_docs/b.md")
     calls = 0
 
-    def fail_on_second_document(texts: list[str], *_args: object) -> list[list[float]]:
+    def fail_on_second_document(
+        texts: list[str], *_args: object, **_kwargs: object
+    ) -> list[list[float]]:
         nonlocal calls
         calls += 1
         if calls == 2:
@@ -287,7 +350,67 @@ def test_ingest_commits_each_document_before_processing_the_next(tmp_path: Path)
                 conn.execute("DELETE FROM documents WHERE source_path = %s", (source_path,))
 
 
-def test_ingest_indexes_ocr_text_once_and_skips_unchanged_image(tmp_path: Path) -> None:
+def test_ingest_repairs_heading_paths_without_reembedding(tmp_path: Path) -> None:
+    database_url = os.getenv("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("设置 TEST_DATABASE_URL 后运行数据库集成测试")
+
+    yuque_dir = tmp_path / "yuque"
+    github_dir = tmp_path / "github"
+    yuque_dir.mkdir()
+    github_dir.mkdir()
+    source = yuque_dir / "heading-path-regression.md"
+    source.write_text(
+        "## Some scattered things\n" + "old section " * 25 + "\n\n"
+        "## 基础\n" + "basics " * 25 + "\n\n"
+        "### 设计模式\n" + "patterns " * 25 + "\n\n"
+        "#### **装饰器模式**\n" + "decorator " * 25,
+        encoding="utf-8",
+    )
+    settings = Settings(database_url=database_url, embedding_dimensions=1024, _env_file=None)
+    source_path = f"yuque_docs/{source.name}"
+
+    def fake_embed(texts: list[str], *_args: object, **_kwargs: object) -> list[list[float]]:
+        return [[0.0] * settings.embedding_dimensions for _ in texts]
+
+    def unexpected_embed(_texts: list[str], *_args: object, **_kwargs: object) -> list[list[float]]:
+        raise AssertionError("仅修复 heading_path 时不应重新生成 embedding")
+
+    try:
+        with patch("knowledge_assistant.ai.pipeline.ingest.embed_texts", fake_embed):
+            initial = ingest(settings, yuque_dir, github_dir)
+        with psycopg.connect(database_url) as conn:
+            conn.execute(
+                "UPDATE chunks SET content=content || E'\\n\\nOCR text' WHERE doc_id = "
+                "(SELECT doc_id FROM documents WHERE source_path=%s) "
+                "AND chunk_index=0",
+                (source_path,),
+            )
+            conn.execute(
+                "UPDATE chunks SET heading_path=%s WHERE doc_id = "
+                "(SELECT doc_id FROM documents WHERE source_path=%s) "
+                "AND content LIKE 'decorator %%'",
+                ("Some scattered things / 基础 / 设计模式 / **装饰器模式**", source_path),
+            )
+
+        with patch("knowledge_assistant.ai.pipeline.ingest.embed_texts", unexpected_embed):
+            repaired = ingest(settings, yuque_dir, github_dir)
+
+        with psycopg.connect(database_url) as conn:
+            row = conn.execute(
+                "SELECT c.heading_path, d.version FROM chunks c "
+                "JOIN documents d USING (doc_id) WHERE d.source_path=%s "
+                "AND c.content LIKE 'decorator %%'",
+                (source_path,),
+            ).fetchone()
+        assert row == ("基础 / 设计模式 / 装饰器模式", 1)
+        assert (initial.inserted, repaired.updated, repaired.skipped) == (1, 1, 0)
+    finally:
+        with psycopg.connect(database_url) as conn:
+            conn.execute("DELETE FROM documents WHERE source_path=%s", (source_path,))
+
+
+def test_ingest_reindexes_ocr_when_source_path_changes(tmp_path: Path) -> None:
     database_url = os.getenv("TEST_DATABASE_URL")
     if not database_url:
         pytest.skip("设置 TEST_DATABASE_URL 后运行数据库集成测试")
@@ -302,15 +425,17 @@ def test_ingest_indexes_ocr_text_once_and_skips_unchanged_image(tmp_path: Path) 
         encoding="utf-8",
     )
     settings = Settings(database_url=database_url, embedding_dimensions=1024, _env_file=None)
-    source_path = str(source)
+    source_path = f"yuque_docs/{source.name}"
     calls = 0
 
     def fake_ocr(content: str, _languages: str) -> ImageOcrResult:
         nonlocal calls
         calls += 1
+        if calls == 2:
+            return ImageOcrResult(content, None, ("Tesseract failed",))
         return ImageOcrResult(f"{content}\n\n图片 OCR（登录报错）：\n> 错误码 401", "ocr-hash", ())
 
-    def fake_embed(texts: list[str], *_args: object) -> list[list[float]]:
+    def fake_embed(texts: list[str], *_args: object, **_kwargs: object) -> list[list[float]]:
         return [[0.0] * settings.embedding_dimensions for _ in texts]
 
     try:
@@ -319,6 +444,18 @@ def test_ingest_indexes_ocr_text_once_and_skips_unchanged_image(tmp_path: Path) 
             patch("knowledge_assistant.ai.pipeline.ingest.embed_texts", fake_embed),
         ):
             initial = ingest(settings, yuque_dir, github_dir)
+            with psycopg.connect(database_url) as conn:
+                conn.execute(
+                    "UPDATE documents SET source_path=%s WHERE source_path=%s",
+                    (f"/legacy/{source_path}", source_path),
+                )
+            failed = ingest(settings, yuque_dir, github_dir)
+            with psycopg.connect(database_url) as conn:
+                preserved = conn.execute(
+                    "SELECT d.source_path, c.content FROM documents d "
+                    "JOIN chunks c USING (doc_id) WHERE d.source_path=%s",
+                    (f"/legacy/{source_path}",),
+                ).fetchone()
             repeated = ingest(settings, yuque_dir, github_dir)
         with psycopg.connect(database_url) as conn:
             row = conn.execute(
@@ -329,7 +466,10 @@ def test_ingest_indexes_ocr_text_once_and_skips_unchanged_image(tmp_path: Path) 
         assert row is not None
         assert row[0] == "ocr-hash"
         assert "错误码 401" in row[1]
-        assert (initial.inserted, repeated.skipped, calls) == (1, 1, 1)
+        assert preserved is not None
+        assert "错误码 401" in preserved[1]
+        assert (initial.inserted, failed.skipped, repeated.updated, calls) == (1, 1, 1, 3)
+        assert failed.image_ocr_failures == (f"{source_path}: Tesseract failed",)
     finally:
         with psycopg.connect(database_url) as conn:
             conn.execute("DELETE FROM documents WHERE source_path=%s", (source_path,))
