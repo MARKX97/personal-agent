@@ -71,5 +71,7 @@
 | 换数据库镜像后，连接数据库时提示 collation version mismatch | 新镜像的操作系统的文字排序规则版本更新了，已有的文本索引可能与新规则不一致 | 先 `REINDEX DATABASE yuque_rag;`，再 `ALTER DATABASE yuque_rag REFRESH COLLATION VERSION;` |
 | 给模型套一层包装（例如 `ai/agent/budget.py` 的预算包装）后，真实模型不再调用工具，但单元测试全部通过 | 包装层直接调用了模型绑定对象的内部方法 `_generate`，这条路不会带上 `bind_tools` 绑定的工具定义；单元测试用的假模型不需要工具，所以发现不了 | 包装层必须通过 `invoke` 这类公开入口调用已绑定工具的模型；测试里的假模型要让 `bind_tools` 返回带 `tools` 的绑定对象（`self.bind(tools=...)`），并断言每次调用都带上了 `tools`。改动模型调用方式后，先用真实模型跑一次确认工具仍被调用 |
 | 用量从图运行结束后的消息列表里汇总，达到步数上限的那次问答费用记成了 0 | 达到上限时图抛出异常，拿不到消息列表，汇总得到的是空值；单元测试没有覆盖达到上限的情况 | 用量在每次模型调用返回时立刻累计（调用处传入一个回调）；凡是“整次运行结束后再统计”的写法，都要补一条“运行中途失败”的测试 |
+| `make check` 的后端测试里，所有用到临时目录的测试在准备阶段报 `FileExistsError: ... mkdir '.../T/pytest-of-markx'`，堆栈指向 WorkBuddy 的 `sitecustomize.py` | pytest 启动时会对临时根目录执行 `mkdir(exist_ok=True)`，WorkBuddy 的文件操作拦截层在目录已存在时仍抛错；与项目代码无关，同一条命令在本机有时能通过 | 给 pytest 换一个不存在的临时目录再跑：`PYTEST_ADDOPTS="--basetemp=/tmp/pka-pytest-tmp" make check`，测试内容不变 |
+| `make eval-agent` 跑了约 10 分钟，但汇总数字没拿到 | 脚本只把报告打印到标准输出，不保存文件，`agent_runs` 表里也没有评估的记录；输出接到 `tail` 之类只保留末尾的命令上时，开头的汇总部分被截掉 | 评估命令的完整输出重定向到文件再查看，不要接到 `tail`、`head` 上 |
 
 环境方面的事实（依赖走清华镜像、数据库用本机 5433 端口、git 远程用 SSH 地址）记录在 `docs/ARCHITECTURE.md` 3.5 的待定项表。

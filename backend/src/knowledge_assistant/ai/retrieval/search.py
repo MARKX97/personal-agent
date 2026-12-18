@@ -1,7 +1,7 @@
 """混合检索服务：向量检索与 BM25 关键词检索的结果用 RRF 合并。"""
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +13,7 @@ from knowledge_assistant.repo.keyword import search_chunks_by_keyword, tokenize_
 from knowledge_assistant.repo.schema import KEYWORD_INDEX, has_keyword_index
 
 logger = logging.getLogger(__name__)
+CODE_FENCE_MARKER = "```"
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,30 @@ class RetrievedChunk:
     heading_path: str
     content: str
     distance: float
+
+
+@dataclass(frozen=True)
+class _ChunkRecord:
+    doc_id: int
+    chunk_index: int
+    code_block_index: int | None
+    chunk: RetrievedChunk
+
+
+def _chunk_record(row: Sequence[Any]) -> _ChunkRecord:
+    return _ChunkRecord(
+        doc_id=row[1],
+        chunk_index=row[2],
+        code_block_index=row[3],
+        chunk=RetrievedChunk(
+            chunk_id=row[0],
+            title=row[4],
+            source_path=row[5],
+            heading_path=row[6],
+            content=row[7],
+            distance=row[8],
+        ),
+    )
 
 
 def embed_question(
@@ -76,6 +101,27 @@ def _keyword_ranking(conn: psycopg.Connection[Any], question: str, limit: int) -
         return []
 
 
+def _merge_code_block(contents: Sequence[str]) -> str:
+    """把同一代码块的各子 chunk 拼回一个完整的 fenced code block。
+
+    子 chunk 由切块器按同一规则生成：首行是围栏加语言标记，末行是围栏，中间是代码原文。
+    合并时去掉每一段自带的围栏，只保留第一段的开头和最后一段的结尾。
+    任一段不符合这个格式时，退回为原样用换行拼接，不丢内容。
+    """
+    bodies: list[str] = []
+    for content in contents:
+        lines = content.split("\n")
+        if (
+            len(lines) < 2
+            or not lines[0].startswith(CODE_FENCE_MARKER)
+            or not lines[-1].startswith(CODE_FENCE_MARKER)
+            or set(lines[-1]) != {"`"}
+        ):
+            return "\n".join(contents)
+        bodies.append("\n".join(lines[1:-1]))
+    return "\n".join([contents[0].split("\n", 1)[0], *bodies, contents[-1].rsplit("\n", 1)[-1]])
+
+
 def search_chunks(
     conn: psycopg.Connection[Any],
     question: str,
@@ -92,10 +138,13 @@ def search_chunks(
     embedding_token_sink: Callable[[int], None] | None = None,
     timeout: float = 60,
 ) -> list[RetrievedChunk]:
-    """检索与问题最相关的 chunk，返回前 top_k 条。
+    """检索相关 chunk，并在命中代码时取回完整 fenced code block。
 
     混合检索（hybrid=True）时，向量检索和关键词检索各取前 candidate_pool 条，
     用 RRF 合并后取前 top_k 条；hybrid=False 时只取向量检索的前 top_k 条。
+    命中 fenced code 时，额外取回同一代码块的全部子 chunk，并合并成一条结果（去掉各子 chunk
+    自带的围栏，拼回一个完整的 fenced code block；chunk_id 取其中最小的子 chunk，
+    distance 取最小值）；因此结果条数可能多于 top_k。代码块分组元数据由 make ingest 写入。
     返回的 distance 始终是该 chunk 与问题的向量距离，包括只被关键词检索检回的 chunk。
     question_vector 是问题已经算好的向量，传入后不再调用 embedding 接口。
     embedding_token_sink 用于接收 embedding 接口报告的输入 token 数（成本统计用）。
@@ -124,12 +173,84 @@ def search_chunks(
         if not order:
             return []
         cur.execute(
-            "SELECT c.chunk_id, d.title, d.source_path, c.heading_path, c.content, "
+            "SELECT c.chunk_id, c.doc_id, c.chunk_index, c.code_block_index, d.title, "
+            "d.source_path, c.heading_path, c.content, "
             "c.embedding <=> %s::vector AS distance "
             "FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
             "WHERE c.chunk_id = ANY(%s) AND d.embedding_model = %s "
             "AND d.embedding_dimensions = %s",
             (vector_literal, order, model, dimensions),
         )
-        chunks = {row[0]: RetrievedChunk(*row) for row in cur.fetchall()}
-    return [chunks[chunk_id] for chunk_id in order if chunk_id in chunks]
+        records = {row[0]: _chunk_record(row) for row in cur.fetchall()}
+        code_group_anchors: dict[tuple[int, int], int] = {}
+        ungrouped_code_ids: list[int] = []
+        for chunk_id in order:
+            record = records.get(chunk_id)
+            if record is None or CODE_FENCE_MARKER not in record.chunk.content:
+                continue
+            if record.code_block_index is None:
+                ungrouped_code_ids.append(chunk_id)
+            else:
+                code_group_anchors.setdefault((record.doc_id, record.code_block_index), chunk_id)
+        if ungrouped_code_ids:
+            logger.warning(
+                "检索到尚无代码块分组元数据的 chunk %s；运行 make ingest 回填后才能取回完整代码块",
+                ungrouped_code_ids,
+            )
+        expanded_by_anchor: dict[int, list[_ChunkRecord]] = {}
+        if code_group_anchors:
+            cur.execute(
+                "SELECT a.chunk_id, n.chunk_id, n.doc_id, n.chunk_index, n.code_block_index, "
+                "d.title, d.source_path, n.heading_path, n.content, "
+                "n.embedding <=> %s::vector AS distance "
+                "FROM chunks a "
+                "JOIN chunks n ON n.doc_id = a.doc_id "
+                "AND n.code_block_index = a.code_block_index "
+                "JOIN documents d ON d.doc_id = n.doc_id "
+                "WHERE a.chunk_id = ANY(%s) AND a.code_block_index IS NOT NULL "
+                "AND d.embedding_model = %s AND d.embedding_dimensions = %s "
+                "ORDER BY a.chunk_id, n.chunk_index",
+                (
+                    vector_literal,
+                    list(code_group_anchors.values()),
+                    model,
+                    dimensions,
+                ),
+            )
+            for row in cur.fetchall():
+                expanded_by_anchor.setdefault(row[0], []).append(_chunk_record(row[1:]))
+
+    chunks: list[RetrievedChunk] = []
+    seen_chunk_ids: set[int] = set()
+    expanded_groups: set[tuple[int, int]] = set()
+    for chunk_id in order:
+        record = records.get(chunk_id)
+        if record is None:
+            continue
+        group_key = (
+            (record.doc_id, record.code_block_index)
+            if record.code_block_index is not None and CODE_FENCE_MARKER in record.chunk.content
+            else None
+        )
+        if group_key is not None and group_key in expanded_groups:
+            continue
+        if group_key is not None:
+            expanded_groups.add(group_key)
+        candidates = expanded_by_anchor.get(chunk_id) if group_key is not None else None
+        result = record.chunk
+        if candidates:
+            members = sorted(candidates, key=lambda item: item.chunk_index)
+            first = members[0].chunk
+            # 同一代码块的子 chunk 合并为一条结果：完整代码、稳定的 chunk_id、最近的距离
+            result = RetrievedChunk(
+                chunk_id=min(member.chunk.chunk_id for member in members),
+                title=first.title,
+                source_path=first.source_path,
+                heading_path=first.heading_path,
+                content=_merge_code_block([member.chunk.content for member in members]),
+                distance=min(member.chunk.distance for member in members),
+            )
+        if result.chunk_id not in seen_chunk_ids:
+            chunks.append(result)
+            seen_chunk_ids.add(result.chunk_id)
+    return chunks

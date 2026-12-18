@@ -45,6 +45,15 @@ function AssistantMessage({ response }: { response: AskResponse }) {
   )
 }
 
+function StreamingMessage({ answer }: { answer: string }) {
+  return (
+    <li className="rounded-2xl rounded-bl-md border border-line bg-surface p-4 shadow-sm">
+      <MarkdownAnswer content={answer} />
+      <p className="mt-3 text-xs text-ink-muted">正在继续生成回答…</p>
+    </li>
+  )
+}
+
 function ConfirmationMessage({
   response,
   disabled,
@@ -235,6 +244,8 @@ function App() {
                   return <UserMessage key={message.id} question={message.question} />
                 case 'assistant':
                   return <AssistantMessage key={message.id} response={message.response} />
+                case 'streaming':
+                  return <StreamingMessage key={message.id} answer={message.answer} />
                 case 'confirmation':
                   return (
                     <ConfirmationMessage
@@ -255,7 +266,9 @@ function App() {
                   )
               }
             })}
-            {pending && <PendingMessage />}
+            {pending && !messages.some((message) => message.role === 'streaming') && (
+              <PendingMessage />
+            )}
           </ol>
         )}
         <div ref={listEndRef} />

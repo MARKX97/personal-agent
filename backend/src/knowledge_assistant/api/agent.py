@@ -1,13 +1,21 @@
 """Agent 问答 HTTP 接口（含 M8 危险操作的人工确认，D-038）。"""
 
+import json
 import logging
+from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from openai import APITimeoutError
 from pydantic import BaseModel, Field
 
-from knowledge_assistant.ai.agent.service import ask_agent, confirm_agent
+from knowledge_assistant.ai.agent.service import (
+    ask_agent,
+    confirm_agent,
+    confirm_agent_stream,
+    stream_agent,
+)
 from knowledge_assistant.ai.retrieval.citations import build_citation_summary
 from knowledge_assistant.api.health import get_settings
 from knowledge_assistant.config import Settings
@@ -201,3 +209,89 @@ def confirm(
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Agent 暂时无法完成请求") from exc
     return _build_response(settings, result)
+
+
+def _sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+async def _ask_stream_events(
+    settings: Settings,
+    request: AskRequest,
+) -> AsyncIterator[str]:
+    try:
+        async for event in stream_agent(
+            settings,
+            request.question,
+            [turn.model_dump() for turn in request.history],
+        ):
+            event_type = event["type"]
+            if event_type in {"done", "pending_confirmation"}:
+                response = _build_response(settings, event["result"])
+                yield _sse(
+                    event_type,
+                    {"response": response.model_dump(mode="json")},
+                )
+            else:
+                yield _sse(event_type, event)
+    except ValueError as exc:
+        yield _sse("error", {"status": 400, "detail": str(exc)})
+    except APITimeoutError:
+        yield _sse("error", {"status": 504, "detail": "模型响应超时，请稍后重试"})
+    except Exception:
+        logger.exception("agent_stream_failed")
+        yield _sse("error", {"status": 502, "detail": "Agent 暂时无法完成请求"})
+
+
+async def _confirm_stream_events(
+    settings: Settings,
+    request: ConfirmRequest,
+) -> AsyncIterator[str]:
+    try:
+        async for event in confirm_agent_stream(request.confirmation_id, request.approved):
+            event_type = event["type"]
+            if event_type in {"done", "pending_confirmation"}:
+                response = _build_response(settings, event["result"])
+                yield _sse(event_type, {"response": response.model_dump(mode="json")})
+            else:
+                yield _sse(event_type, event)
+    except KeyError:
+        yield _sse(
+            "error",
+            {"status": 404, "detail": "确认请求不存在或已过期，请重新提问"},
+        )
+    except APITimeoutError:
+        yield _sse("error", {"status": 504, "detail": "模型响应超时，请稍后重试"})
+    except Exception:
+        logger.exception("agent_confirm_stream_failed")
+        yield _sse("error", {"status": 502, "detail": "Agent 暂时无法完成请求"})
+
+
+@router.post("/api/ask/stream")
+async def ask_stream(
+    request: AskRequest, settings: Annotated[Settings, Depends(get_settings)]
+) -> StreamingResponse:
+    return StreamingResponse(
+        _ask_stream_events(settings, request),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/api/ask/confirm/stream")
+async def confirm_stream(
+    request: ConfirmRequest, settings: Annotated[Settings, Depends(get_settings)]
+) -> StreamingResponse:
+    return StreamingResponse(
+        _confirm_stream_events(settings, request),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

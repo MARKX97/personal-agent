@@ -7,7 +7,43 @@ import { makeResponse } from './test/fixtures'
 
 vi.mock('./api/ask', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./api/ask')>()
-  return { ...actual, askQuestion: vi.fn(), confirmQuestion: vi.fn() }
+  const askQuestionMock = vi.fn()
+  const confirmQuestionMock = vi.fn()
+  return {
+    ...actual,
+    askQuestion: askQuestionMock,
+    confirmQuestion: confirmQuestionMock,
+    askQuestionStream: vi.fn(
+      async (
+        question: string,
+        history: unknown[],
+        handlers: {
+          onPending: (response: unknown) => void
+          onDone: (response: unknown) => void
+        },
+        signal?: AbortSignal,
+      ) => {
+        const response = await askQuestionMock(question, history, signal)
+        if (response.status === 'pending_confirmation') handlers.onPending(response)
+        else handlers.onDone(response)
+      },
+    ),
+    confirmQuestionStream: vi.fn(
+      async (
+        confirmationId: string,
+        approved: boolean,
+        handlers: {
+          onPending: (response: unknown) => void
+          onDone: (response: unknown) => void
+        },
+        signal?: AbortSignal,
+      ) => {
+        const response = await confirmQuestionMock(confirmationId, approved, signal)
+        if (response.status === 'pending_confirmation') handlers.onPending(response)
+        else handlers.onDone(response)
+      },
+    ),
+  }
 })
 
 const askMock = vi.mocked(askQuestion)

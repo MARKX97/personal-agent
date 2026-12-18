@@ -8,7 +8,7 @@ from urllib.request import Request
 import psycopg
 import pytest
 
-from knowledge_assistant.ai.pipeline.chunker import chunk_markdown
+from knowledge_assistant.ai.pipeline.chunker import MAX_CHUNK_CHARS, chunk_markdown
 from knowledge_assistant.ai.pipeline.embedder import embed_texts
 from knowledge_assistant.ai.pipeline.image_ocr import ImageOcrResult, ocr_markdown_images
 from knowledge_assistant.ai.pipeline.ingest import ingest
@@ -18,7 +18,11 @@ from knowledge_assistant.config import Settings
 
 def test_chunk_markdown_tracks_nested_heading_path() -> None:
     chunks = chunk_markdown("intro\n\n## Parent\ntext\n\n### Child\nmore")
-    assert chunks == [("", "intro"), ("Parent", "text"), ("Parent / Child", "more")]
+    assert chunks == [
+        ("", "intro", None),
+        ("Parent", "text", None),
+        ("Parent / Child", "more", None),
+    ]
 
 
 def test_chunk_markdown_resets_same_level_heading_and_normalizes_bold() -> None:
@@ -29,7 +33,7 @@ def test_chunk_markdown_resets_same_level_heading_and_normalizes_bold() -> None:
         "#### **装饰器模式**\ndecorator"
     )
 
-    assert [path for path, _ in chunks] == [
+    assert [path for path, _, _ in chunks] == [
         "Some scattered things",
         "基础",
         "基础 / 设计模式",
@@ -42,7 +46,7 @@ def test_chunk_markdown_replaces_sibling_and_deeper_headings() -> None:
         "## A\nfirst\n\n### B\nchild\n\n#### C\ndeep\n\n### D\nsibling\n\n## E\nroot"
     )
 
-    assert [path for path, _ in chunks] == [
+    assert [path for path, _, _ in chunks] == [
         "A",
         "A / B",
         "A / B / C",
@@ -51,23 +55,70 @@ def test_chunk_markdown_replaces_sibling_and_deeper_headings() -> None:
     ]
 
 
-def test_chunk_markdown_splits_long_sections_by_paragraph() -> None:
+def test_chunk_markdown_keeps_under_limit_elements_together() -> None:
     chunks = chunk_markdown("## Heading\n" + "a" * 700 + "\n\n" + "b" * 700)
-    assert len(chunks) == 2
-    assert all(path == "Heading" for path, _ in chunks)
+    assert chunks == [("Heading", "a" * 700 + "\n\n" + "b" * 700, None)]
 
 
 def test_chunk_markdown_enforces_limit_on_single_long_paragraph() -> None:
-    text = "x" * 2401
+    text = "x" * (MAX_CHUNK_CHARS + 1)
     chunks = chunk_markdown(f"## Heading\n{text}")
 
-    assert [len(content) for _, content in chunks] == [1200, 1200, 1]
-    assert "".join(content for _, content in chunks) == text
+    assert len(chunks) == 2
+    assert all(len(content) <= MAX_CHUNK_CHARS for _, content, _ in chunks)
+    assert "".join(content for _, content, _ in chunks) == text
 
 
 def test_chunk_markdown_ignores_headings_inside_fenced_code() -> None:
     chunks = chunk_markdown("## Notes\n```md\n# code sample\n```\nend")
-    assert chunks == [("Notes", "```md\n# code sample\n```\nend")]
+    assert [path for path, _, _ in chunks] == ["Notes", "Notes"]
+    assert chunks[0][1] == "```md\n# code sample\n```"
+    assert chunks[0][2] == 0
+    assert chunks[1][1] == "end"
+    assert chunks[1][2] is None
+
+
+def test_chunk_markdown_keeps_regular_code_block_and_language_intact() -> None:
+    code = "\n".join(f"emit({index})" for index in range(120))
+
+    chunks = chunk_markdown(f"## Events\n```javascript\n{code}\n```")
+
+    assert len(chunks) == 1
+    path, content, code_block_index = chunks[0]
+    assert path == "Events"
+    assert content == f"```javascript\n{code}\n```"
+    assert code_block_index == 0
+
+
+def test_chunk_markdown_splits_oversized_code_into_valid_fenced_chunks() -> None:
+    repeated_value = "x" * 24
+    code = "\n".join(f"const event{index} = '{repeated_value}';" for index in range(100))
+
+    chunks = chunk_markdown(f"## Events\n```typescript\n{code}\n```")
+
+    assert len(chunks) > 1
+    assert all(path == "Events" for path, _, _ in chunks)
+    assert all(len(content) <= MAX_CHUNK_CHARS for _, content, _ in chunks)
+    assert all(
+        content.startswith("```typescript\n") and content.endswith("\n```")
+        for _, content, _ in chunks
+    )
+    code_parts = [
+        content.removeprefix("```typescript\n").removesuffix("\n```") for _, content, _ in chunks
+    ]
+    assert "".join(code_parts) == code
+    assert {code_block_index for _, _, code_block_index in chunks} == {0}
+
+
+def test_chunk_markdown_assigns_distinct_parent_ids_to_fenced_code_blocks() -> None:
+    chunks = chunk_markdown(
+        "## Examples\n```javascript\nconst first = 1;\n```\n\n"
+        "plain text\n\n```javascript\nconst second = 2;\n```"
+    )
+
+    code_chunks = [chunk for chunk in chunks if chunk[2] is not None]
+    assert [chunk[2] for chunk in code_chunks] == [0, 1]
+    assert any(content == "plain text" and parent is None for _, content, parent in chunks)
 
 
 def test_embed_texts_batches_at_provider_limit_and_keeps_order() -> None:
@@ -251,23 +302,33 @@ def test_ingest_is_idempotent_and_increments_only_changed_document(tmp_path: Pat
     try:
         with patch("knowledge_assistant.ai.pipeline.ingest.embed_texts", fake_embed):
             initial = ingest(settings, yuque_dir, github_dir)
-            with psycopg.connect(database_url) as conn:
-                initial_counts = _document_and_chunk_counts(conn, source_paths)
+        with psycopg.connect(database_url) as conn:
+            initial_counts = _document_and_chunk_counts(conn, source_paths)
+            conn.execute(
+                "UPDATE documents SET chunker_version=1 WHERE source_path=%s",
+                (source_paths[0],),
+            )
+        with patch(
+            "knowledge_assistant.ai.pipeline.ingest.embed_texts",
+            side_effect=AssertionError("切块元数据升级且正文未变时不应重新生成 embedding"),
+        ):
+            migrated = ingest(settings, yuque_dir, github_dir)
             repeated = ingest(settings, yuque_dir, github_dir)
+        with patch("knowledge_assistant.ai.pipeline.ingest.embed_texts", fake_embed):
             with psycopg.connect(database_url) as conn:
                 repeated_counts = _document_and_chunk_counts(conn, source_paths)
                 conn.execute(
-                    "UPDATE chunks SET content=repeat('x', 1201) WHERE doc_id = "
+                    "UPDATE chunks SET content=repeat('x', %s) WHERE doc_id = "
                     "(SELECT doc_id FROM documents WHERE source_path=%s) "
                     "AND chunk_index=0",
-                    (source_paths[0],),
+                    (MAX_CHUNK_CHARS + 1, source_paths[0]),
                 )
             repaired = ingest(settings, yuque_dir, github_dir)
             with psycopg.connect(database_url) as conn:
                 oversized_count = conn.execute(
                     "SELECT count(*) FROM chunks c JOIN documents d USING (doc_id) "
-                    "WHERE d.source_path = ANY(%s) AND char_length(c.content) > 1200",
-                    (list(source_paths),),
+                    "WHERE d.source_path = ANY(%s) AND char_length(c.content) > %s",
+                    (list(source_paths), MAX_CHUNK_CHARS),
                 ).fetchone()
                 assert oversized_count is not None
             changed_model_settings = settings.model_copy(
@@ -281,6 +342,7 @@ def test_ingest_is_idempotent_and_increments_only_changed_document(tmp_path: Pat
             changed = ingest(changed_model_settings, yuque_dir, github_dir)
 
         assert (initial.inserted, initial.skipped) == (3, 0)
+        assert (migrated.updated, migrated.skipped) == (1, 2)
         assert (repeated.inserted, repeated.updated, repeated.skipped) == (0, 0, 3)
         assert (repaired.updated, repaired.skipped, oversized_count[0]) == (1, 2, 0)
         assert (model_changed.updated, model_changed.skipped) == (3, 0)
@@ -306,6 +368,72 @@ def test_ingest_is_idempotent_and_increments_only_changed_document(tmp_path: Pat
         with psycopg.connect(database_url) as conn:
             for source_path in source_paths:
                 conn.execute("DELETE FROM documents WHERE source_path = %s", (source_path,))
+
+
+def test_ingest_backfills_code_block_groups_without_reembedding(tmp_path: Path) -> None:
+    database_url = os.getenv("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("设置 TEST_DATABASE_URL 后运行数据库集成测试")
+
+    yuque_dir = tmp_path / "yuque"
+    github_dir = tmp_path / "github"
+    yuque_dir.mkdir()
+    github_dir.mkdir()
+    source = yuque_dir / "code-block.md"
+    code = "\n".join(f"const item{index} = {index};" for index in range(300))
+    source.write_text(f"## Example\n```javascript\n{code}\n```\n", encoding="utf-8")
+    settings = Settings(database_url=database_url, embedding_dimensions=1024, _env_file=None)
+    source_path = f"yuque_docs/{source.name}"
+
+    def fake_embed(texts: list[str], *_args: object, **_kwargs: object) -> list[list[float]]:
+        return [[0.0] * settings.embedding_dimensions for _ in texts]
+
+    try:
+        with patch("knowledge_assistant.ai.pipeline.ingest.embed_texts", fake_embed):
+            initial = ingest(settings, yuque_dir, github_dir)
+        with psycopg.connect(database_url) as conn:
+            before_rows = conn.execute(
+                "SELECT chunk_index, content, embedding::text FROM chunks c "
+                "JOIN documents d USING (doc_id) WHERE d.source_path=%s ORDER BY chunk_index",
+                (source_path,),
+            ).fetchall()
+            conn.execute(
+                "UPDATE documents SET chunker_version=1 WHERE source_path=%s",
+                (source_path,),
+            )
+            conn.execute(
+                "UPDATE chunks SET code_block_index=NULL WHERE doc_id="
+                "(SELECT doc_id FROM documents WHERE source_path=%s)",
+                (source_path,),
+            )
+
+        with patch(
+            "knowledge_assistant.ai.pipeline.ingest.embed_texts",
+            side_effect=AssertionError("只回填代码块分组元数据时不应重新生成 embedding"),
+        ):
+            migrated = ingest(settings, yuque_dir, github_dir)
+
+        with psycopg.connect(database_url) as conn:
+            after_rows = conn.execute(
+                "SELECT chunk_index, content, embedding::text, code_block_index "
+                "FROM chunks c JOIN documents d USING (doc_id) "
+                "WHERE d.source_path=%s ORDER BY chunk_index",
+                (source_path,),
+            ).fetchall()
+            chunker_version = conn.execute(
+                "SELECT chunker_version FROM documents WHERE source_path=%s",
+                (source_path,),
+            ).fetchone()
+
+        assert initial.inserted == 1
+        assert migrated.updated == 1
+        assert len(before_rows) > 1
+        assert [(row[0], row[1], row[2]) for row in after_rows] == before_rows
+        assert {row[3] for row in after_rows} == {0}
+        assert chunker_version == (3,)
+    finally:
+        with psycopg.connect(database_url) as conn:
+            conn.execute("DELETE FROM documents WHERE source_path=%s", (source_path,))
 
 
 def test_ingest_commits_each_document_before_processing_the_next(tmp_path: Path) -> None:

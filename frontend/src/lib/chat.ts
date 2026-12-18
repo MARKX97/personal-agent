@@ -7,6 +7,7 @@ export const MAX_HISTORY_TURNS = 50
 export type ChatMessage =
   | { id: string; role: 'user'; question: string }
   | { id: string; role: 'assistant'; question: string; response: AskResponse }
+  | { id: string; role: 'streaming'; question: string; answer: string }
   | { id: string; role: 'confirmation'; question: string; response: AskResponse }
   | { id: string; role: 'error'; question: string; message: string }
 

@@ -5,12 +5,13 @@ LangGraph 的 interrupt 暂停，等人工确认后继续。待确认的运行�
 （应用重启后作废），确认结果记入该次运行的 tool_calls。
 """
 
+import json
 import logging
 import re
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
@@ -454,18 +455,10 @@ def _build_tools(ctx: _RunContext, settings: Settings) -> list[Any]:
     ]
 
 
-def ask_agent(
+def _create_pending(
     settings: Settings, question: str, history: list[dict[str, str]] | None = None
-) -> dict[str, Any]:
-    """运行 ReAct Agent，返回答案、引用、工具运行记录和 token 用量。
-
-    history 是之前轮次的问答（每项含 question 和 answer），最早在前；不传时是单轮问答。
-    每次调用模型前都会把输入裁剪到 settings.context_token_budget 以内
-    （规则见 context.fit_to_budget）。
-
-    模型调用危险写工具（覆盖、删除）时返回 status=pending_confirmation 和
-    confirmation_id，用 confirm_agent 恢复（D-038）。
-    """
+) -> tuple[_PendingRun, list[BaseMessage]]:
+    """创建一次可暂停恢复的 Agent 运行，供整包和流式接口共用。"""
     if not question.strip():
         raise ValueError("问题不能为空")
     if not settings.chat_api_key:
@@ -507,9 +500,23 @@ def ask_agent(
         history_turns=len(turns),
         created_at=time.monotonic(),
     )
-    input_messages: list[BaseMessage] = history_to_messages(turns) + [
-        HumanMessage(question, id=CURRENT_QUESTION_ID)
-    ]
+    input_messages = history_to_messages(turns) + [HumanMessage(question, id=CURRENT_QUESTION_ID)]
+    return pending, input_messages
+
+
+def ask_agent(
+    settings: Settings, question: str, history: list[dict[str, str]] | None = None
+) -> dict[str, Any]:
+    """运行 ReAct Agent，返回答案、引用、工具运行记录和 token 用量。
+
+    history 是之前轮次的问答（每项含 question 和 answer），最早在前；不传时是单轮问答。
+    每次调用模型前都会把输入裁剪到 settings.context_token_budget 以内
+    （规则见 context.fit_to_budget）。
+
+    模型调用危险写工具（覆盖、删除）时返回 status=pending_confirmation 和
+    confirmation_id，用 confirm_agent 恢复（D-038）。
+    """
+    pending, input_messages = _create_pending(settings, question, history)
     return _advance(pending, {"messages": input_messages})
 
 
@@ -526,6 +533,116 @@ def confirm_agent(confirmation_id: str, approved: bool) -> dict[str, Any]:
     if pending is None:
         raise KeyError("确认请求不存在或已过期，请重新提问")
     return _advance(pending, Command(resume={"approved": approved}))
+
+
+async def stream_agent(
+    settings: Settings, question: str, history: list[dict[str, str]] | None = None
+) -> AsyncIterator[dict[str, Any]]:
+    """流式运行 Agent；整包接口和流式接口共用同一份运行状态与最终化逻辑。"""
+    pending, input_messages = _create_pending(settings, question, history)
+    async for event in _stream_pending(pending, {"messages": input_messages}):
+        yield event
+
+
+async def confirm_agent_stream(
+    confirmation_id: str, approved: bool
+) -> AsyncIterator[dict[str, Any]]:
+    """流式恢复一次待确认的危险操作。"""
+    with _pending_lock:
+        _purge_expired()
+        pending = _pending_runs.pop(confirmation_id, None)
+    if pending is None:
+        raise KeyError("确认请求不存在或已过期，请重新提问")
+    async for event in _stream_pending(pending, Command(resume={"approved": approved})):
+        yield event
+
+
+async def _stream_pending(pending: _PendingRun, payload: Any) -> AsyncIterator[dict[str, Any]]:
+    interrupt_values: list[Any] = []
+    try:
+        async for event in pending.graph.astream_events(payload, pending.config, version="v2"):
+            event_name = event.get("event")
+            data = event.get("data") or {}
+            if event_name == "on_chat_model_stream":
+                chunk = data.get("chunk")
+                content = getattr(chunk, "content", "")
+                if isinstance(content, str) and content:
+                    yield {"type": "answer_delta", "delta": content}
+            elif event_name == "on_tool_start":
+                tool_name = str(event.get("name") or "")
+                tool_input = data.get("input")
+                yield {
+                    "type": "tool",
+                    "tool": tool_name,
+                    "input": json.dumps(tool_input, ensure_ascii=False)
+                    if tool_input is not None
+                    else "",
+                }
+            elif event_name == "on_chain_end":
+                output = data.get("output")
+                if isinstance(output, dict) and "__interrupt__" in output:
+                    interrupt_values = list(output["__interrupt__"])
+    except GraphRecursionError:
+        with _pending_lock:
+            _pending_runs.pop(pending.confirmation_id, None)
+        answer = "达到工具调用步数上限，证据不足，我不知道如何可靠回答。"
+        if pending.ctx.used_chunks:
+            answer += " [1]"
+        yield {"type": "done", "result": _finalize(pending, answer)}
+        return
+
+    state = await pending.graph.aget_state(pending.config)
+    state_values = dict(getattr(state, "values", {}) or {})
+    if not interrupt_values:
+        tasks = getattr(state, "tasks", []) or []
+        for task in tasks:
+            for item in getattr(task, "interrupts", []) or []:
+                interrupt_values.append(item)
+
+    if interrupt_values:
+        pending.actions = [
+            dict(item.value if hasattr(item, "value") else item) for item in interrupt_values
+        ]
+        _register_pending(pending)
+        result = {
+            "status": "pending_confirmation",
+            "confirmation_id": pending.confirmation_id,
+            "actions": pending.actions,
+            "question": pending.question,
+            "history_turns": pending.history_turns,
+            "answer": "",
+            "citations": [],
+            "tool_calls": [dict(call) for call in pending.ctx.calls[:MAX_AGENT_STEPS]],
+            "usage": pending.ctx.usage.as_dict(),
+            "cost": pending.ctx.usage.cost(pending.settings),
+            "max_input_tokens": pending.ctx.usage.max_input_tokens,
+            "trimmed_calls": pending.model.trimmed_calls,
+        }
+        yield {"type": "pending_confirmation", "result": result}
+        return
+
+    with _pending_lock:
+        _pending_runs.pop(pending.confirmation_id, None)
+    messages: list[BaseMessage] = state_values.get("messages", [])
+    answer = "无法生成回答。"
+    try:
+        question_position = next(
+            i for i, message in enumerate(messages) if message.id == CURRENT_QUESTION_ID
+        )
+        new_messages = messages[question_position + 1 :]
+        answer = str(
+            next(
+                (
+                    message.content
+                    for message in reversed(new_messages)
+                    if isinstance(message, AIMessage) and not message.tool_calls
+                ),
+                "无法生成回答。",
+            )
+        )
+    except (StopIteration, AttributeError):
+        pass
+    yield {"type": "done", "result": _finalize(pending, answer)}
 
 
 def _advance(pending: _PendingRun, payload: Any) -> dict[str, Any]:

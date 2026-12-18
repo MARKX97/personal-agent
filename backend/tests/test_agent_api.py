@@ -1,3 +1,4 @@
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -101,6 +102,54 @@ def test_ask_endpoint_returns_answer_usage_and_run_id(monkeypatch: Any) -> None:
     assert record["input_tokens"] == 5000
     assert record["cost"] == 0.000955
     assert record["context_token_budget"] == 16000
+
+
+def test_stream_endpoint_emits_delta_and_done(monkeypatch: Any) -> None:
+    settings = Settings(database_url="postgresql://localhost/test")
+
+    async def fake_stream(
+        settings: Settings,
+        question: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        yield {"type": "answer_delta", "delta": "回答"}
+        yield {"type": "done", "result": fake_result(question)}
+
+    monkeypatch.setattr(agent_api, "stream_agent", fake_stream)
+    monkeypatch.setattr(agent_api, "record_run", lambda url, record: 8)
+
+    with client_with(settings) as client:
+        response = client.post("/api/ask/stream", json={"question": "问题"})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "event: answer_delta" in response.text
+    assert '"delta": "回答"' in response.text
+    assert "event: done" in response.text
+    assert '"answer": "回答 [1]"' in response.text
+
+
+def test_confirm_stream_endpoint_emits_done(monkeypatch: Any) -> None:
+    settings = Settings(database_url="postgresql://localhost/test")
+
+    async def fake_confirm_stream(
+        confirmation_id: str,
+        approved: bool,
+    ) -> AsyncIterator[dict[str, Any]]:
+        yield {"type": "done", "result": fake_result("覆盖笔记")}
+
+    monkeypatch.setattr(agent_api, "confirm_agent_stream", fake_confirm_stream)
+    monkeypatch.setattr(agent_api, "record_run", lambda url, record: 9)
+
+    with client_with(settings) as client:
+        response = client.post(
+            "/api/ask/confirm/stream",
+            json={"confirmation_id": "abc123", "approved": True},
+        )
+
+    assert response.status_code == 200
+    assert "event: done" in response.text
+    assert '"answer": "回答 [1]"' in response.text
 
 
 def test_ask_endpoint_works_without_history(monkeypatch: Any) -> None:

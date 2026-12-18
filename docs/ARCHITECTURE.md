@@ -118,15 +118,16 @@ personal-knowledge-agent/
 
 | 表 | 字段 |
 |---|---|
-| `documents` | `doc_id` PK、`title`、`source_path`、`source_type`（yuque / github）、`content_hash`、`version`、`embedding_model`、`embedding_dimensions`、`image_ocr_hash`、`synced_at` |
-| `chunks` | `chunk_id` PK、`doc_id` FK、`chunk_index`、`heading_path`、`content`、`content_hash`、`embedding vector(N)` |
+| `documents` | `doc_id` PK、`title`、`source_path`、`source_type`（yuque / github）、`content_hash`、`version`、`embedding_model`、`embedding_dimensions`、`image_ocr_hash`、`chunker_version`、`synced_at` |
+| `chunks` | `chunk_id` PK、`doc_id` FK、`chunk_index`、`heading_path`、`content`、`content_hash`、`code_block_index`（属于同一 fenced code block 的子 chunk 共用编号；普通正文为空）、`embedding vector(N)` |
+| `code_blocks` | `doc_id` FK、`code_block_index`（与 `chunks` 中的分组编号对应）、`heading_path`、`content`（完整 fenced code block；不单独生成 embedding），联合主键为 `doc_id + code_block_index` |
 
-治理规则：文件级 hash 查重；字符数少于 200 的文档不入库；编码必须为 UTF-8；`source_path` 使用可信源根目录相对路径（如 `yuque_docs/JS.md`、`project_docs/example.md`）；hash 未变且 embedding 模型与维度未变则跳过；内容变化时 `version` 加 1，模型变化时重建 chunk 但不改变源文档版本。重新切块后若正文与已存 chunk 相同、只有 `heading_path` 变化，则只更新标题路径，不重新生成向量，也不增加文档版本。向量维度变化前必须重建 `chunks` 向量列。曾入库的文件变成不合格文档时，删除其旧索引，避免检索到过期内容。`source_type` 标记文档来自语雀笔记还是 GitHub 项目档案，用于回答时标注引用来源、支持按来源过滤。M5 起另有 `idx_chunks_bm25`：建在 `chunks` 表上的 ParadeDB BM25 索引，覆盖 `content` 和 `heading_path`，分词器为 `chinese_compatible`；它由管道建表时自动创建，不是一张表，不改变 `chunks` 的列。M6 起增加 `agent_runs` 表，记录每次问答的运行与成本，字段见 5.8；它由应用启动时自动创建，与文档数据无关。
+治理规则：文件级 hash 查重；字符数少于 200 的文档不入库；编码必须为 UTF-8；`source_path` 使用可信源根目录相对路径（如 `yuque_docs/JS.md`、`project_docs/example.md`）；hash 未变、embedding 模型与维度未变且 `chunker_version` 未变则跳过；内容变化时 `version` 加 1，模型或切块器版本变化时重建 chunk 但不改变源文档版本。重新切块后若正文与已存 chunk 相同、只有 `heading_path` 变化，则只更新标题路径，不重新生成向量，也不增加文档版本。向量维度变化前必须重建 `chunks` 向量列。曾入库的文件变成不合格文档时，删除其旧索引，避免检索到过期内容。`source_type` 标记文档来自语雀笔记还是 GitHub 项目档案，用于回答时标注引用来源、支持按来源过滤。M5 起另有 `idx_chunks_bm25`：建在 `chunks` 表上的 ParadeDB BM25 索引，覆盖 `content` 和 `heading_path`，分词器为 `chinese_compatible`；它由管道建表时自动创建，不是一张表，不改变 `chunks` 的列。M6 起增加 `agent_runs` 表，记录每次问答的运行与成本，字段见 5.8；它由应用启动时自动创建，与文档数据无关。
 
 ### 3.4 主链路
 
-1. **离线管道**：`yuque_docs/` 与 `project_docs/` → 算 hash 登记（带 source_type）→ 质量校验 → 按标题层级切块 → 调用 embedding 接口 → 幂等写入 `documents` 和 `chunks`。GitHub 档案由 `scripts/sync_github.py`（gh CLI 调 API）提前生成初稿，人工补写后入库。
-2. **在线问答**：请求进入 `api` → `agent` 决定是否调用检索工具 → `retrieval` 同时做向量检索（pgvector）和关键词检索（BM25），用 RRF 合并后组装带编号的证据 → 模型基于证据生成回答 → 代码校验引用编号 → 返回回答、引用、工具调用记录。
+1. **离线管道**：`yuque_docs/` 与 `project_docs/` → 算 hash 登记（带 source_type）→ 质量校验 → 按 Markdown 结构元素切块 → 调用 embedding 接口 → 幂等写入 `documents` 和 `chunks`。GitHub 档案由 `scripts/sync_github.py`（gh CLI 调 API）提前生成初稿，人工补写后入库。
+2. **在线问答**：请求进入 `api` → `agent` 决定是否调用检索工具 → `retrieval` 同时做向量检索（pgvector）和关键词检索（BM25），用 RRF 合并后组装带编号的证据；命中代码子 chunk 时，按 `doc_id` 和 `code_block_index` 取回完整父级 fenced code block 作为一条证据，避免依赖固定邻接距离或把同标题下其他代码混入 → 模型基于证据生成回答 → 代码校验引用编号 → 返回回答、引用、工具调用记录。
 
 ### 3.5 待定项与风险
 
@@ -172,13 +173,13 @@ personal-knowledge-agent/
 | 里程碑 | 目标 | 门禁（机器可验证的完成标准） | 预估难度与主要原因 | 状态 |
 |---|---|---|---|---|
 | **M0** 脚手架与最小 harness | `git init`，`backend/` 下的 uv 项目、ruff/mypy/import-linter/pytest 配置，根目录的 `Makefile`、`docker-compose.yml`、`AGENTS.md`，FastAPI 骨架 | `make check` 全绿；`docker compose up` 后应用能连上数据库并启用 pgvector 扩展 | 低：工具链和服务骨架，范围明确，机器检查反馈快。 | **已完成（2026-12-10）**：`make check` 全绿；`/health` 能反映数据库和 pgvector 状态 |
-| **M1** 数据管道 v1 与治理 | 读取 `yuque_docs/` 与 `project_docs/`，hash 登记（带 source_type）、质量校验、图片 OCR、按标题层级切块、调用通义 text-embedding-v4 生成向量、幂等入库；`scripts/sync_github.py` 生成 GitHub 档案初稿并完成人工补写 | 切块器、图片 OCR 单元测试通过；同一批文件连续跑两次，行数不变；修改一个文件后只有该文档 `version` 加 1；`monorepo.md` 被最小长度规则拦下 | 高：跨文件治理、切块、OCR 与外部 embedding API、数据库幂等更新，需同时处理失败与重复运行。 | **已完成**：22 篇文档（19 yuque、3 github）、818 个 chunk 已入库；14 篇文档含 OCR，共 118 个 OCR chunk；3 份项目档案已补充实现、场景和工程经验 |
+| **M1** 数据管道 v1 与治理 | 读取 `yuque_docs/` 与 `project_docs/`，hash 登记（带 source_type）、质量校验、图片 OCR、按 Markdown 结构元素切块、调用通义 text-embedding-v4 生成向量、幂等入库；`scripts/sync_github.py` 生成 GitHub 档案初稿并完成人工补写 | 切块器、图片 OCR 单元测试通过；同一批文件连续跑两次，行数不变；修改一个文件后只有该文档 `version` 加 1；`monorepo.md` 被最小长度规则拦下 | 高：跨文件治理、切块、OCR 与外部 embedding API、数据库幂等更新，需同时处理失败与重复运行。 | **已完成**：D-042 全库重建后 22 篇文档（19 yuque、3 github）、467 个 chunk 已入库；14 篇文档含 OCR，共 70 个 OCR chunk；3 份项目档案已补充实现、场景和工程经验 |
 | **M2** 检索 v1 | 向量相似度检索，拼装证据，百炼 Qwen3.8 Flash 带引用回答；提供 Python 服务 | 检索单元测试通过；引用校验器测试通过（伪造的编号必须被拒绝）  | 中高：要串起向量检索、模型回答和可验证引用，涉及数据库与模型接口边界。 | **已完成**：代码、单元测试、数据库 smoke 通过；50 题评估 Hit@5 为 42/43（97.7%）；真实问答 smoke：q01 带有效引用作答，q46 证据不足时拒答 |
 | **M3** 评估集与检索评估 | 评估集已定稿（`backend/evals/retrieval_v1.json`，50 题）；编写脚本计算命中率 | 评估脚本可重复运行并输出报告；得到 v1 的基线命中率  | 低：评估规则已定，主要是脚本、统计和可重复报告；依赖 M2 可用。 | **已完成（2026-12-14）**：`make eval-retrieval` 输出 JSON 报告；Hit@5 为 42/43（97.7%），直述 30/31、换说法 12/12；无答案题 7 题检回 9 篇不同文档。评估集同日升到 1.1.0 后重跑为 42/44（95.5%），见 5.5 |
 | **M4** Agent v1 | LangGraph 状态机、三个只读工具、ReAct 循环、步数上限、重试、运行记录、FastAPI 问答接口 | Agent 端到端测试通过；工具调用记录完整；评估集上 Agent 实际检索的命中率不低于 M3 基线  | 高：多步状态流、工具调用、重试和运行记录相互影响，端到端验证复杂。 | **已完成（2026-12-14）**：`make check` 通过；完整评估命中 43/43（100%）；无答案题明确拒答 6/7。评估集升到 1.1.0、提示词加强后重跑：命中 43/44（97.7%），无答案题拒答 7/7，见 5.6 |
 | **M5** 混合检索与重排 | 向量加全文检索，RRF 融合，可选重排；确定中文分词方案 | 评估命中率高于 M3 基线，否则不合并  | 高：中文全文检索方案需实测取舍，且涉及索引、融合、评估；结果未达基线可能不合并。 | **已完成（2026-12-14）**：ParadeDB pg_search（`chinese_compatible` 分词 + BM25）+ RRF，未做重排；混合检索 43/44（97.7%），高于向量检索基线 42/44，见 5.7 与 D-029 |
 | **M6** 上下文管理与可观测性 | token 预算、裁剪策略、成本统计 | 长对话测试不超预算；成本可查询  | 中：预算裁剪和成本记录范围较集中，但需处理长上下文与计量准确性。 | 已完成（2026-12-15） |
-| **M7** Web 界面 | `frontend/` 下的 React + Tailwind 聊天界面，展示回答、引用、工具调用记录 | 界面能完成一次问答并展示引用  | 中高：需新增前端工程、接口联调和引用展示，工作跨前后端。 | **已完成（2026-12-15）**：部署（8088）与开发（5173）两条链路均在真实浏览器完成问答并展示引用；多轮、拒答、错误重试、新对话验证通过，见 5.9 |
+| **M7** Web 界面 | `frontend/` 下的 React + Tailwind 聊天界面，展示回答、引用、工具调用记录；保留整包接口并新增 SSE 流式问答（D-041） | 界面能完成一次问答并展示引用；流式端到端增量展示回答与最终元数据 | 中高：需新增前端工程、接口联调和引用展示，工作跨前后端。 | **已完成（2026-12-15）**：部署（8088）与开发（5173）两条链路均在真实浏览器完成问答并展示引用；多轮、拒答、错误重试、新对话及 SSE 增量回答验证通过，见 5.9 |
 | **M8** 本地操作工具 | 低风险写操作，危险操作人工确认 | 未确认的危险操作在测试中被拦截 | 高：权限分级与人工确认属于安全关键流程，边界和失败路径需明确。 | **已完成（2026-12-17）**：路径边界、低风险写、LangGraph interrupt 人工确认、后端恢复接口、前端确认卡片与 Compose 数据卷均已落地；`make check` 全绿 |
 
 **难度为实现阶段的相对预估（低 / 中 / 高），不是工期承诺**；主要按跨层范围、外部依赖、状态/数据一致性、验证复杂度判断。前置条件尚未满足时，实际推进成本可能上升；M1 中 GitHub 档案初稿步骤可与管道实现并行。
@@ -198,14 +199,17 @@ personal-knowledge-agent/
   3. GitHub 档案初稿：`backend/scripts/sync_github.py` 通过 gh CLI 读取各仓库的 README、描述、topics、语言构成，在 `project_docs/` 下生成档案初稿；随后由 Mark 人工补写"关键功能实现、应用场景、踩坑"。这一步与第 4–7 步互不依赖，可以并行，补写完成后重跑管道即可。
   4. 登记与质量校验（`ai/pipeline/`）：遍历两个可信源目录，标记来源类型（yuque 或 github），计算每个文件的 content hash。文件级 hash 与已有文档重复、字符数少于 200、编码不是 UTF-8 的文件不入库，并输出被拦下的文件和原因。
   5. 图片文字提取：Markdown 图片链接保留；对 HTTPS 的语雀 CDN 图片调用本地 Tesseract（简体中文 + 英文）做 OCR，识别文字附在原图片引用后并带图片链接。图片下载或 OCR 单项失败时记录原因，不阻断文档入库；图片 OCR 文本随文档 chunk 一起向量化。`make ingest` 在 Docker 容器中运行 OCR，不要求本机安装 Tesseract；Docker 镜像包含运行时和 `chi_sim` 语言数据。
-  6. 切块：按 Markdown 标题级别维护祖先路径；遇到同级标题时替换该级及更深标题，避免继承前一个同级标题；标题外围的 Markdown 强调标记不写入 `heading_path`。每个 chunk 记录所属文档、在文档内的序号、标题路径；单个 chunk 最多 1200 字符，超长段落继续切分。
+  6. 切块：使用 Unstructured `partition_md` 识别 Markdown 标题、正文和 fenced code 元素，再用其元素级 chunking 组合相邻内容。目标长度为 1200 字符，硬上限为 2400 字符；正常大小的代码块作为完整元素进入 chunk，超长代码按硬上限切分并保留围栏、语言标记和全部空白。每个 chunk 记录所属文档、在文档内的序号和标题路径；标题祖先路径及代码块内容/格式通过回归测试验证。
+     D-044 起 fenced code block 单独成 chunk，不与正文合并；被长度上限拆开的代码块，其子 chunk 在 `code_block_index` 记录同一个代码块编号（文档内唯一，从 0 开始），普通正文该字段为空。
   7. 生成向量：调用通义 text-embedding-v4（OpenAI 兼容接口），把每个 chunk 转成 1024 维向量。
-  8. 入库（`repo/`）：同路径文档的内容 hash 和 embedding 配置都未变、且 OCR 结果已登记则跳过；若源文档重切块后某些 chunk 正文与数据库中相同、但标题路径不同，只更新这些 chunk 的 `heading_path`，不重新生成向量；source_path 变化而文档含图片时，重建 chunk 前必须重新 OCR，OCR 失败则保留旧索引；内容 hash 变化时 `version` 加 1，embedding 配置或首次 OCR 变化时重建 chunk 但保持 `version`；每篇文档单独提交；之前入库的文件变为不合格时删除它的旧索引。
+  8. 入库（`repo/`）：同路径文档的内容 hash 和 embedding 配置都未变、且 OCR 结果已登记则跳过；若源文档重切块后某些 chunk 正文与数据库中相同、但标题路径不同，只更新这些 chunk 的 `heading_path`，不重新生成向量；source_path 变化而文档含图片时，重建 chunk 前必须重新 OCR，OCR 失败则保留旧索引；内容 hash 变化时 `version` 加 1，embedding 配置或首次 OCR 变化时重建 chunk 但保持 `version`；每篇文档单独提交；之前入库的文件变为不合格时删除它的旧索引。只升级切块规则（`chunker_version` 变化）而所有 chunk 正文与库中逐条相同时，只更新 `heading_path`、`code_block_index` 和 `chunker_version`，沿用已有向量（D-044）；正文有任何差异时按上述规则重建并重新生成向量。
   9. 运行方式：`make ingest` 通过 Docker 扫描两个只读挂载的语料目录并入库；`make sync-github` 单独生成 GitHub 档案初稿，已有档案不会被覆盖。
   10. 测试：切块器、质量校验、图片 OCR 的单元测试；入库幂等性用本机 `.env` 中的 `DATABASE_URL` 验证，覆盖"同一批文件连跑两次"和"修改一个文件"两种情况。
 - **门禁**：切块器、质量校验单元测试通过；同一批文件连续跑两次，两张表的行数不变；修改一个文件后只有该文档的 `version` 加 1；`monorepo.md` 被最小长度规则拦下。
 - **不做**：不接对话模型，不做检索（M2）；入库脚本不修改 `yuque_docs/` 和 `project_docs/` 的源文件，但 `project_docs/` 档案允许人工补写；同一内容出现在多篇笔记里不做去重。
-- **开始前需确认**：已确定采用 `make ingest` 作为管道统一入口，集成验证连接 `.env` 中 `DATABASE_URL` 指向的本机 PostgreSQL。
+- **开始前需确认**：已确定采用 `make ingest` 作为管道统一入口，集成验证连接 `.env` 中 `DATABASE_URL` 指向的本机 PostgreSQL；2026-12-18 确认先试点 Unstructured Markdown 元素解析与切块（D-042）。
+- **切块器（D-042）**：新增 `unstructured[md]` 依赖，是为了用现成 Markdown/HTML 元素解析而非继续用字符串边界猜测代码块结构。代价是 Python 依赖和应用镜像增大，且 element chunking 会改变存量 chunk 边界；`documents.chunker_version` 用于让新切块规则只触发一次增量重建。全库重建与检索评估已于 2026-12-18 完成；结果见 5.7，EventBus 完整性见 D-042。全量重入库会调用 embedding API 并产生费用。
+- **代码块父子检索（D-044）**：子 chunk 是检索单位，保持切块上限和向量精度；命中任一子 chunk 后，按 `doc_id + code_block_index` 取回该代码块的全部子 chunk，按 `chunk_index` 顺序拼成一条检索结果（去掉各段的围栏后还原成一个完整的代码块，作为一条证据、一条引用（D-045），`chunk_id` 取其中最小的子 chunk，`distance` 取最小值）交给模型。D-044 把 `CHUNKER_VERSION` 升到 3，代码块不再与正文合并，所以 2026-12-18 的 `make ingest` 重新切分并重新生成了全部 22 篇文档的向量（467 → 827 个 chunk，其中 426 个代码子 chunk、分属 413 个代码块；含 OCR 的 chunk 75 个、涉及 14 篇文档）。"只回填元数据、不重新生成向量"的路径有数据库集成测试覆盖（需设置 `TEST_DATABASE_URL`），本次升级因正文变化没有走到。
 
 ### 5.4 M2 检索 v1
 
@@ -280,6 +284,8 @@ personal-knowledge-agent/
     4. `make ingest` 建关键词索引（内容不变时 22 篇全部跳过），然后 `docker compose up -d --wait` 让应用容器用上新代码。
 - **实现后评估（2026-12-14，`make eval-retrieval`）**：混合检索 43/44（97.7%），直述 31/31、换说法 12/13，未命中的只有 q32；同一脚本里的向量检索为 42/44（95.5%），与 M3 基线一致，门禁通过。7 道无答案题在混合检索的前 5 条里涉及 7 篇不同文档（向量检索为 10 篇）。
   同日重跑 `make eval-agent` 确认 M4 的结果不受影响：Agent 检索命中 44/44（100%），7 道无答案题全部拒答；这一次 q32 也被 Agent 的多次检索取回。
+- **D-042 全库切块重建后回归（2026-12-18）**：评测集保持 1.1.0 不变；向量检索 42/44（95.5%），未命中 q27、q32；混合检索 43/44（97.7%），未命中 q27，门禁通过。7 道无答案题均计入评估；重建后尚未运行完整 Agent 评估。
+- **D-044 代码块父子检索上线后回归（2026-12-18）**：评测集仍为 1.1.0；向量检索 43/44（97.7%，直述 30/31、换说法 13/13），未命中 q27；混合检索 44/44（100%），门禁通过。7 道无答案题均计入评估。与 D-042 重建后相比，两种检索各多命中 1 题（向量检索的 q32、混合检索的 q27）。同日重跑完整 Agent 评估：命中 43/44（97.7%），无答案题拒答 7/7，未命中的是 q27（D-042 重建后"尚未运行完整 Agent 评估"的缺口至此补上）。
 - **不做**：不做重排；不做查询改写（q32 这类"说法差异大"的题留给以后的里程碑）；不改语料和切块。
 - **待验证（2026-12-14 记入）**：第 1 步实测各分词方案时，顺带看 q27、q32 能否被关键词分支检出。q32 的问题用词（“滚动很卡”）与期望文档《HTML》的用词（“页面卡顿”“重排”）字面重叠很少，纯向量检索未命中，Agent 靠多次换词检索才时而取回。关键词分支若检不出，说明这类“说法差异大”的题要靠查询改写解决，届时再决定是否纳入范围；重排对它无效，因为期望段落不在候选里。（结论见上。）
 
@@ -317,8 +323,8 @@ personal-knowledge-agent/
   3. 后端提供问答接口，返回回答、引用、工具调用记录。
   4. 界面：输入问题并展示回答；引用能看出来自哪篇文档的哪个段落；展示工具调用记录。
   5. 把前端接入 `docker-compose.yml`。做这一步之前先解决应用容器的模型密钥问题（3.5）：目前容器只拿到了数据库地址，容器内的问答接口因为缺少密钥不可用。
-- **门禁**：界面能完成一次问答并展示引用。
-- **开始前需确认**：已于 2026-12-15 确认（D-033）——不做流式输出；开发时用 Vite 开发服务器（`make dev`），部署时由 compose 里的 nginx 容器托管静态文件并转发接口请求，后端不托管静态文件；应用容器的模型密钥用 compose 的 `env_file` 指向不入库的 `backend/.env`。前端检查（类型、lint、格式、组件测试）接入 `make check`；lint 工具按 D-034 用 oxlint。
+- **门禁**：界面能完成一次问答并展示引用；D-041 修订后还需验证 SSE 增量回答和最终元数据。
+- **开始前需确认**：最初于 2026-12-15 确认 D-033 不做流式输出，后于 2026-12-18 由 D-041 修订为保留整包接口并新增 SSE 流式端点；开发时用 Vite 开发服务器（`make dev`），部署时由 compose 里的 nginx 容器托管静态文件并转发接口请求，后端不托管静态文件；应用容器的模型密钥用 compose 的 `env_file` 指向不入库的 `backend/.env`。前端检查（类型、lint、格式、组件测试）接入 `make check`；lint 工具按 D-034 用 oxlint。
 - **界面设计**（按本机 `ui-ux-pro-max` skill 的工作流生成）：风格为 AI 原生界面，以内容为主、少装饰；配色为灰蓝中性色加蓝色强调色（背景 `#F8FAFC`、正文 `#1E293B`、强调 `#2563EB`、错误 `#DC2626`）；中文界面使用系统中文字体，不从外部加载字体；图标统一用 Lucide 的 SVG 图标，不用 emoji。只做浅色模式，深色模式留待以后需要时再加。
 - **实现**：
   - `frontend/src/App.tsx`：单页聊天界面。输入框支持回车发送、Shift+回车换行；等待回答期间输入框和发送按钮禁用并显示加载提示，表单在这个阶段被提交时既不发送也不清空输入框；出错的消息显示原因和“重试”按钮；顶栏提供“新对话”。
@@ -398,6 +404,7 @@ personal-knowledge-agent/
 | BM25 | 全文检索里给文档打分的常用公式：查询词在这篇文档里出现得越多、在整个库里越少见，得分越高 |
 | ParadeDB pg_search | 给 PostgreSQL 加上 BM25 全文检索能力的扩展，本项目用的数据库镜像自带它 |
 | 重排 | 用一个更精细的模型给初步检出的几十条结果重新打分排序，只调整顺序，不会带来新的结果 |
+| 父子分块检索 | 小的子块用于精准匹配；命中后取回它所属的较大父级内容，让模型获得完整上下文 |
 | 命中率（Hit@k） | 前 k 条结果里包含正确文档的问题占总问题的比例 |
 | 幂等 | 同一份操作重复执行多次，结果和执行一次相同 |
 | uv | Python 的依赖管理工具，负责安装依赖并管理虚拟环境，类似前端的 pnpm |

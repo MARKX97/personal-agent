@@ -13,7 +13,11 @@ from knowledge_assistant.ai.retrieval.fusion import (
     build_keyword_query,
     reciprocal_rank_fusion,
 )
-from knowledge_assistant.ai.retrieval.search import RetrievedChunk, search_chunks
+from knowledge_assistant.ai.retrieval.search import (
+    RetrievedChunk,
+    _merge_code_block,
+    search_chunks,
+)
 from knowledge_assistant.repo.keyword import KeywordHit, search_chunks_by_keyword
 
 
@@ -65,9 +69,9 @@ def _hybrid_conn() -> tuple[MagicMock, MagicMock]:
         [(1,), (2,)],  # 向量检索候选
         [(3, 9.5), (2, 4.0)],  # 关键词检索候选
         [
-            (1, "React", "react.md", "Hooks", "useEffect", 0.1),
-            (2, "JS", "JS.md", "异步", "防抖", 0.2),
-            (3, "面试", "面试.md", "手写", "防抖函数", 0.3),
+            (1, 101, 0, None, "React", "react.md", "Hooks", "useEffect", 0.1),
+            (2, 102, 0, None, "JS", "JS.md", "异步", "防抖", 0.2),
+            (3, 103, 0, None, "面试", "面试.md", "手写", "防抖函数", 0.3),
         ],
     ]
     return conn, cursor
@@ -86,7 +90,7 @@ def test_search_chunks_fuses_vector_and_keyword_results_with_rrf() -> None:
         'OR content:"函数" OR heading_path:"函数"',
         3,
     )
-    # 最终明细按融合后的顺序取回，并带上真实的向量距离
+    # 最终明细按融合后的顺序取回，并带上邻接查询所需的索引元数据
     assert cursor.execute.call_args_list[3].args[1] == ("[0.1,0.2]", [2, 1, 3], "model", 2)
 
 
@@ -96,7 +100,7 @@ def test_search_chunks_without_keyword_matches_falls_back_to_vector_order() -> N
     cursor.fetchone.return_value = (["，"],)  # 只有标点，拼不出关键词查询
     cursor.fetchall.side_effect = [
         [(1,), (2,)],
-        [(1, "React", "react.md", "Hooks", "useEffect", 0.1)],
+        [(1, 101, 0, None, "React", "react.md", "Hooks", "useEffect", 0.1)],
     ]
     with patch("knowledge_assistant.ai.retrieval.search.embed_texts", return_value=[[0.1, 0.2]]):
         result = search_chunks(conn, "，，", "key", "url", "model", 2, 2)
@@ -107,7 +111,7 @@ def test_search_chunks_without_keyword_matches_falls_back_to_vector_order() -> N
     assert len(executed) == 3
     assert executed[0].startswith("SELECT c.chunk_id FROM chunks")
     assert executed[1].startswith("SELECT %s::pdb.")
-    assert executed[2].startswith("SELECT c.chunk_id, d.title")
+    assert executed[2].startswith("SELECT c.chunk_id, c.doc_id, c.chunk_index")
 
 
 def test_search_chunks_vector_only_skips_keyword_branch() -> None:
@@ -116,8 +120,8 @@ def test_search_chunks_vector_only_skips_keyword_branch() -> None:
     cursor.fetchall.side_effect = [
         [(1,), (2,)],
         [
-            (1, "React", "react.md", "Hooks", "useEffect", 0.1),
-            (2, "JS", "JS.md", "异步", "防抖", 0.2),
+            (1, 101, 0, None, "React", "react.md", "Hooks", "useEffect", 0.1),
+            (2, 102, 0, None, "JS", "JS.md", "异步", "防抖", 0.2),
         ],
     ]
     with patch("knowledge_assistant.ai.retrieval.search.embed_texts", return_value=[[0.1, 0.2]]):
@@ -143,8 +147,8 @@ def _broken_keyword_conn() -> tuple[MagicMock, MagicMock]:
         [(1,), (2,)],
         psycopg.errors.InternalError("`chunks` does not contain a `USING paradedb` index"),
         [
-            (1, "React", "react.md", "Hooks", "useEffect", 0.1),
-            (2, "JS", "JS.md", "异步", "防抖", 0.2),
+            (1, 101, 0, None, "React", "react.md", "Hooks", "useEffect", 0.1),
+            (2, 102, 0, None, "JS", "JS.md", "异步", "防抖", 0.2),
         ],
     ]
     return conn, cursor
@@ -174,13 +178,168 @@ def test_search_chunks_reraises_keyword_errors_when_index_exists() -> None:
 def test_search_chunks_reuses_a_question_vector_instead_of_embedding_again() -> None:
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
-    cursor.fetchall.side_effect = [[(1,)], [(1, "React", "react.md", "Hooks", "useEffect", 0.1)]]
+    cursor.fetchall.side_effect = [
+        [(1,)],
+        [(1, 101, 0, None, "React", "react.md", "Hooks", "useEffect", 0.1)],
+    ]
     with patch("knowledge_assistant.ai.retrieval.search.embed_texts") as embed:
         search_chunks(
             conn, "防抖", "key", "url", "model", 2, 2, hybrid=False, question_vector=[0.1, 0.2]
         )
     embed.assert_not_called()
     assert cursor.execute.call_args_list[0].args[1][2] == "[0.1,0.2]"
+
+
+def test_merge_code_block_falls_back_to_plain_join_for_unexpected_format() -> None:
+    fenced = "```javascript\nconst a = 1;\n```"
+
+    assert _merge_code_block([fenced]) == fenced
+    assert _merge_code_block([fenced, "plain text"]) == f"{fenced}\nplain text"
+    assert _merge_code_block([fenced, "```\nunclosed"]) == f"{fenced}\n```\nunclosed"
+
+
+def test_search_chunks_merges_code_hit_into_one_complete_result() -> None:
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchall.side_effect = [
+        [(3,), (4,), (5,)],
+        [
+            (
+                3,
+                101,
+                57,
+                7,
+                "JS",
+                "yuque_docs/JS.md",
+                "手写题 / Promise相关",
+                "```javascript\npart 3\n```",
+                0.1,
+            ),
+            (
+                4,
+                101,
+                58,
+                7,
+                "JS",
+                "yuque_docs/JS.md",
+                "手写题 / Promise相关",
+                "```javascript\npart 4\n```",
+                0.2,
+            ),
+            (
+                5,
+                101,
+                99,
+                9,
+                "JS",
+                "yuque_docs/JS.md",
+                "手写题 / Promise相关",
+                "```javascript\nother block\n```",
+                0.3,
+            ),
+        ],
+        [
+            (
+                3,
+                1,
+                101,
+                55,
+                7,
+                "JS",
+                "yuque_docs/JS.md",
+                "手写题 / Promise相关",
+                "```javascript\npart 1\n```",
+                0.3,
+            ),
+            (
+                3,
+                2,
+                101,
+                56,
+                7,
+                "JS",
+                "yuque_docs/JS.md",
+                "手写题 / Promise相关",
+                "```javascript\npart 2\n```",
+                0.2,
+            ),
+            (
+                3,
+                3,
+                101,
+                57,
+                7,
+                "JS",
+                "yuque_docs/JS.md",
+                "手写题 / Promise相关",
+                "```javascript\npart 3\n```",
+                0.1,
+            ),
+            (
+                3,
+                4,
+                101,
+                58,
+                7,
+                "JS",
+                "yuque_docs/JS.md",
+                "手写题 / Promise相关",
+                "```javascript\npart 4\n```",
+                0.4,
+            ),
+            (
+                3,
+                6,
+                101,
+                59,
+                7,
+                "JS",
+                "yuque_docs/JS.md",
+                "手写题 / Promise相关",
+                "```javascript\npart 5\n```",
+                0.5,
+            ),
+            (
+                3,
+                7,
+                101,
+                60,
+                7,
+                "JS",
+                "yuque_docs/JS.md",
+                "手写题 / Promise相关",
+                "```javascript\npart 6\n```",
+                0.6,
+            ),
+            (
+                5,
+                5,
+                101,
+                99,
+                9,
+                "JS",
+                "yuque_docs/JS.md",
+                "手写题 / Promise相关",
+                "```javascript\nother block\n```",
+                0.3,
+            ),
+        ],
+    ]
+
+    with patch("knowledge_assistant.ai.retrieval.search.embed_texts", return_value=[[0.1, 0.2]]):
+        result = search_chunks(conn, "MyPromise", "key", "url", "model", 2, 3, 3, hybrid=False)
+
+    assert [chunk.chunk_id for chunk in result] == [1, 5]
+    assert [chunk.content for chunk in result] == [
+        "```javascript\n" + "\n".join(f"part {index}" for index in range(1, 7)) + "\n```",
+        "```javascript\nother block\n```",
+    ]
+    assert result[0].distance == 0.1
+    group_sql, group_params = cursor.execute.call_args_list[2].args
+    assert "n.code_block_index = a.code_block_index" in group_sql
+    assert "n.chunk_index BETWEEN" not in group_sql
+    assert "n.heading_path = a.heading_path" not in group_sql
+    assert group_params == ("[0.1,0.2]", [3, 5], "model", 2)
 
 
 def test_build_keyword_query_drops_noise_and_quotes_every_term() -> None:

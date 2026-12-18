@@ -91,11 +91,11 @@ api → ai.agent → ai.retrieval → ai.pipeline → repo → domain
 - M0 脚手架与最小 harness：已完成（`make check` 全绿，应用可连上数据库并启用 pgvector）。
 - 评估集：`backend/evals/retrieval_v1.json` 1.1.0（51 题：直述 31、换说法 13、无答案 7，指标 Hit@5）；1.0.0 为 50 题，1.1.0 的改动（q32 改标为有答案、新增 q51）见 D-028。
 - embedding 模型：通义 text-embedding-v4（阿里云百炼，1024 维），模型名、接口地址、密钥放在配置里。
-- M1 数据管道 v1 与治理：已完成；22 篇文档、818 个 chunk 已入库（19 yuque、3 github），其中 14 篇含图片 OCR、118 个 OCR chunk；3 份 GitHub 项目档案已补充实现、场景和工程经验。
+- M1 数据管道 v1 与治理：已完成；Unstructured 切块器（D-042）加代码块单独成块（D-044）后，22 篇文档、827 个 chunk 已入库（19 yuque、3 github），其中 426 个代码子 chunk 分属 413 个代码块，14 篇含图片 OCR、75 个 OCR chunk；3 份 GitHub 项目档案已补充实现、场景和工程经验。
 - M2 检索 v1：已完成；向量检索、证据组装、百炼 Qwen3.8 Flash 问答与引用校验已实现；测试和数据库 smoke 通过；50 题评估 Hit@5 为 42/43（97.7%），7 道无答案题共检回 17 篇文档；真实问答 smoke 中，q01 带有效引用回答，q46 因证据不足正确拒答。
 - M3 评估集与检索评估：已完成；`make eval-retrieval` 可重复输出报告；1.0.0 基线 Hit@5 为 42/43（97.7%），直述 30/31、换说法 12/12；评估集升到 1.1.0 后重跑为 42/44（95.5%），未命中 q27、q32。
-- M4 Agent v1：已完成；FastAPI 问答接口、三个只读工具、运行记录与 LangGraph ReAct 已实现；`make check` 全绿；评估集 1.1.0 上完整 Agent 评估命中 43/44（97.7%），无答案题明确拒答 7/7；q32 能否命中取决于模型生成的检索词，列为观察项。回答标准：回答的详细程度不能超过证据，只有相邻概念或只有背景时第一句拒答（D-028）。
-- M5 混合检索：已完成；数据库镜像换成 ParadeDB（PostgreSQL 16 + pgvector + pg_search），关键词分支用 BM25 + `chinese_compatible` 分词，与向量检索用 RRF 合并，未做重排（D-029）；评估集 1.1.0 上混合检索 43/44（97.7%），高于向量检索基线 42/44，未命中的只有 q32；换镜像后升级已有库的步骤见 `docs/ARCHITECTURE.md` 5.7。
-- M6 上下文管理与可观测性：已完成；单次模型调用的输入预算为 16,000 token，超出时先丢弃最早的历史轮次，再把最早的工具证据截短为 200 字（D-030）；`ask_agent` 支持 `history` 多轮对话；每次问答的 token 用量和费用写入 `agent_runs` 表，用 `GET /api/runs` 和 `GET /api/runs/summary` 查询。模型和 embedding 的单次请求超时为 60 秒（D-031）。真实 5 轮对话单次输入最高 12,377 token，评估集 1.1.0 上仍为 43/44、无答案题拒答 7/7。
-- M7 Web 界面：已完成；`frontend/` 的 React + Tailwind 聊天界面展示回答、可点击引用、工具调用与费用；开发用 `make dev`（localhost:5173），部署由 compose 的 nginx 容器托管（127.0.0.1:8088，D-033）；前端检查接入 `make check`，lint 用 oxlint（D-034），包管理用 pnpm（D-035）；前端 Node 钉在 `frontend/.nvmrc`（22.24.0）。真实浏览器验证问答、多轮、拒答、错误重试、新对话均通过，见 `docs/ARCHITECTURE.md` 5.9。
+- M4 Agent v1：已完成；FastAPI 问答接口、三个只读工具、运行记录与 LangGraph ReAct 已实现；`make check` 全绿；评估集 1.1.0 上完整 Agent 评估命中 43/44（97.7%），无答案题明确拒答 7/7；未命中的题目在 q27 和 q32 之间随模型生成的检索词变化，列为观察项。回答标准：回答的详细程度不能超过证据，只有相邻概念或只有背景时第一句拒答（D-028）。
+- M5 混合检索：已完成；数据库镜像换成 ParadeDB（PostgreSQL 16 + pgvector + pg_search），关键词分支用 BM25 + `chinese_compatible` 分词，与向量检索用 RRF 合并，未做重排（D-029）；D-044 代码块父子检索上线后，评估集 1.1.0 上向量检索 43/44、混合检索 44/44，向量检索未命中 q27；详细结果见 `docs/ARCHITECTURE.md` 5.7。
+- M6 上下文管理与可观测性：已完成；单次模型调用的输入预算为 16,000 token，超出时先丢弃最早的历史轮次，再把最早的工具证据截短为 200 字（D-030）；`ask_agent` 支持 `history` 多轮对话；每次问答的 token 用量和费用写入 `agent_runs` 表，用 `GET /api/runs` 和 `GET /api/runs/summary` 查询。模型和 embedding 的单次请求超时为 60 秒（D-031）。此前 5 轮对话输入在 D-042 切块重建前验证；D-044 上线后重跑了完整 Agent 评估，结果与 M4 相同（命中 43/44，拒答 7/7，未命中 q27），5 轮多轮对话尚未重验。
+- M7 Web 界面：已完成；`frontend/` 的 React + Tailwind 聊天界面展示回答、可点击引用、工具调用与费用；开发用 `make dev`（localhost:5173），部署由 compose 的 nginx 容器托管（127.0.0.1:8088，D-033）；前端检查接入 `make check`，lint 用 oxlint（D-034），包管理用 pnpm（D-035）；前端 Node 钉在 `frontend/.nvmrc`（22.24.0）。真实浏览器验证问答、多轮、拒答、错误重试、新对话和 SSE 增量回答均通过，见 `docs/ARCHITECTURE.md` 5.9。SSE 保留整包接口并新增流式端点（D-041）。
 - M8 本地操作工具：已完成；新增 `agent_notes/` 专用写目录，支持列出、新建、追加；覆盖和删除通过 LangGraph `interrupt` 暂停并由后端确认接口恢复；`yuque_docs/`、`project_docs/`、绝对路径、`..`、符号链接逃逸和非 `.md` 文件一律禁止；前端提供确认卡片；`make check` 全绿，后端 124 条通过/3 条跳过，前端 41 条组件测试通过。

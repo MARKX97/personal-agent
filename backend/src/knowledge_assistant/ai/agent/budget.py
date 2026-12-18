@@ -1,12 +1,13 @@
 """给模型套一层上下文预算：每次调用前估算输入，超出预算时先裁剪，再交给真正的模型。"""
 
 import logging
+from collections.abc import AsyncIterator
 from typing import Any
 
-from langchain_core.callbacks import CallbackManagerForLLMRun
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.runnables import ensure_config
 from pydantic import ConfigDict
 
@@ -86,3 +87,39 @@ class BudgetedChatModel(BaseChatModel):
                 extra={"input_tokens": usage["input_tokens"], "estimate": estimate},
             )
         return chat_result
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        """异步流式调用已绑定的模型，同时复用预算裁剪和用量统计。"""
+        if self._bound is None:
+            raise RuntimeError("BudgetedChatModel 需要先调用 bind_tools")
+        result = fit_to_budget(messages, self.budget, self.keep_chars, self.history_count)
+        estimate = estimate_messages(result.messages)
+        self.max_input_estimate = max(self.max_input_estimate, estimate)
+        if result.trimmed:
+            self.trimmed_calls += 1
+
+        full_chunk: AIMessageChunk | None = None
+        async for chunk in self._bound.astream(
+            result.messages, ensure_config(), stop=stop, **kwargs
+        ):
+            if not isinstance(chunk, AIMessageChunk):
+                raise TypeError(f"模型流返回的不是 AIMessageChunk: {type(chunk)}")
+            full_chunk = chunk if full_chunk is None else full_chunk + chunk
+            yield ChatGenerationChunk(message=chunk, text=str(chunk.content))
+
+        if full_chunk is not None:
+            usage = full_chunk.usage_metadata
+            if usage and int(usage.get("input_tokens", 0)) > estimate:
+                self.underestimated_calls += 1
+                logger.warning(
+                    "token_estimate_too_low",
+                    extra={"input_tokens": usage["input_tokens"], "estimate": estimate},
+                )
+            if self.on_model_call is not None:
+                self.on_model_call(full_chunk)

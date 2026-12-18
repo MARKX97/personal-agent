@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { askQuestion, confirmQuestion, AskError } from '../api/ask'
+import {
+  askQuestionStream,
+  confirmQuestionStream,
+  AskError,
+  type AskStreamHandlers,
+} from '../api/ask'
 import { buildHistory, type ChatMessage } from '../lib/chat'
 
 function newId(): string {
@@ -57,19 +62,59 @@ export function useChat(): UseChatResult {
 
       const controller = new AbortController()
       controllerRef.current = controller
-      askQuestion(trimmed, history, controller.signal)
-        .then((response) => {
+      const streamId = newId()
+      let receivedDelta = false
+      const handlers: AskStreamHandlers = {
+        onAnswerDelta: (delta) => {
+          receivedDelta = true
+          setMessages((prev) => {
+            const existing = prev.find((message) => message.id === streamId)
+            if (existing?.role === 'streaming') {
+              return prev.map((message) =>
+                message.id === streamId && message.role === 'streaming'
+                  ? { ...message, answer: message.answer + delta }
+                  : message,
+              )
+            }
+            return insertResult(prev, {
+              id: streamId,
+              role: 'streaming',
+              question: trimmed,
+              answer: delta,
+            })
+          })
+        },
+        onPending: (response) => {
+          setMessages((prev) => {
+            const confirmation = {
+              id: newId(),
+              role: 'confirmation',
+              question: trimmed,
+              response,
+            } as ChatMessage
+            return prev.some((message) => message.id === streamId)
+              ? prev.map((message) => (message.id === streamId ? confirmation : message))
+              : insertResult(prev, confirmation)
+          })
+        },
+        onDone: (response) => {
           setMessages((prev) =>
-            response.status === 'pending_confirmation'
-              ? insertResult(prev, {
+            receivedDelta
+              ? prev.map((message) =>
+                  message.id === streamId
+                    ? { id: newId(), role: 'assistant', question: trimmed, response }
+                    : message,
+                )
+              : insertResult(prev, {
                   id: newId(),
-                  role: 'confirmation',
+                  role: 'assistant',
                   question: trimmed,
                   response,
-                })
-              : insertResult(prev, { id: newId(), role: 'assistant', question: trimmed, response }),
+                }),
           )
-        })
+        },
+      }
+      askQuestionStream(trimmed, history, handlers, controller.signal)
         .catch((error: unknown) => {
           // 请求被取消时不再往列表里加内容
           if (controller.signal.aborted) return
@@ -77,9 +122,15 @@ export function useChat(): UseChatResult {
             error instanceof AskError || error instanceof Error
               ? error.message
               : '发生未知错误，请重试'
-          setMessages((prev) =>
-            insertResult(prev, { id: newId(), role: 'error', question: trimmed, message }),
-          )
+          setMessages((prev) => {
+            const withoutStream = prev.filter((item) => item.id !== streamId)
+            return insertResult(withoutStream, {
+              id: newId(),
+              role: 'error',
+              question: trimmed,
+              message,
+            })
+          })
         })
         .finally(() => {
           if (controllerRef.current !== controller) return
@@ -103,23 +154,43 @@ export function useChat(): UseChatResult {
       setPending(true)
       const controller = new AbortController()
       controllerRef.current = controller
-      confirmQuestion(confirmationId, approved, controller.signal)
-        .then((response) => {
+      const handlers: AskStreamHandlers = {
+        onAnswerDelta: (delta) => {
           setMessages((prev) =>
             prev.map((message) =>
               message.id === id
-                ? response.status === 'pending_confirmation'
-                  ? {
-                      id: newId(),
-                      role: 'confirmation',
-                      question: target.question,
-                      response,
-                    }
-                  : { id: newId(), role: 'assistant', question: target.question, response }
+                ? message.role === 'streaming'
+                  ? { ...message, answer: message.answer + delta }
+                  : { id, role: 'streaming', question: target.question, answer: delta }
                 : message,
             ),
           )
-        })
+        },
+        onPending: (response) => {
+          setMessages((prev) =>
+            prev.map((message) =>
+              message.id === id
+                ? {
+                    id: newId(),
+                    role: 'confirmation',
+                    question: target.question,
+                    response,
+                  }
+                : message,
+            ),
+          )
+        },
+        onDone: (response) => {
+          setMessages((prev) =>
+            prev.map((message) =>
+              message.id === id
+                ? { id: newId(), role: 'assistant', question: target.question, response }
+                : message,
+            ),
+          )
+        },
+      }
+      confirmQuestionStream(confirmationId, approved, handlers, controller.signal)
         .catch((error: unknown) => {
           if (controller.signal.aborted) return
           const message =

@@ -1,12 +1,21 @@
+import asyncio
 from contextlib import nullcontext
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    ToolMessage,
+)
 
 from knowledge_assistant.ai.agent import service
-from knowledge_assistant.ai.agent.context import estimate_messages
+from knowledge_assistant.ai.agent.budget import BudgetedChatModel
+from knowledge_assistant.ai.agent.context import CURRENT_QUESTION_ID, estimate_messages
 from knowledge_assistant.ai.retrieval.search import RetrievedChunk
 from knowledge_assistant.config import Settings
 
@@ -262,6 +271,49 @@ def test_history_requires_a_question_in_every_turn() -> None:
         assert str(exc) == "history 中每一轮都必须有 question"
     else:
         raise AssertionError("Expected empty history question to be rejected")
+
+
+def test_stream_preserves_repeated_identical_chunks() -> None:
+    class FakeGraph:
+        async def astream_events(self, payload: Any, config: Any, version: str) -> Any:
+            for _ in range(2):
+                yield {
+                    "event": "on_chat_model_stream",
+                    "data": {"chunk": AIMessageChunk(content="哈", id="same-id")},
+                }
+
+        async def aget_state(self, config: Any) -> Any:
+            return SimpleNamespace(
+                values={
+                    "messages": [
+                        HumanMessage(content="测试", id=CURRENT_QUESTION_ID),
+                        AIMessage(content="哈哈"),
+                    ]
+                },
+                tasks=[],
+            )
+
+    pending = service._PendingRun(
+        confirmation_id="stream-test",
+        ctx=service._RunContext(),
+        graph=FakeGraph(),
+        config={},
+        settings=Settings(database_url="postgresql://localhost/test"),
+        model=BudgetedChatModel(inner=object(), budget=1000, keep_chars=200),
+        question="测试",
+        history_turns=0,
+        created_at=0,
+    )
+
+    async def collect_events() -> list[dict[str, Any]]:
+        return [event async for event in service._stream_pending(pending, {})]
+
+    events = asyncio.run(collect_events())
+
+    assert [event["delta"] for event in events if event["type"] == "answer_delta"] == [
+        "哈",
+        "哈",
+    ]
 
 
 def test_usage_is_reported_from_model_metadata(monkeypatch: Any) -> None:

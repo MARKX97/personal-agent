@@ -49,17 +49,23 @@ def ensure_tables(conn: psycopg.Connection[Any], embedding_model: str, dimension
                 embedding_model TEXT,
                 embedding_dimensions INTEGER,
                 image_ocr_hash TEXT,
+                chunker_version INTEGER NOT NULL DEFAULT 1,
                 synced_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
         """)
         cur.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS embedding_model TEXT")
         cur.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS embedding_dimensions INTEGER")
         cur.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS image_ocr_hash TEXT")
+        cur.execute(
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS "
+            "chunker_version INTEGER NOT NULL DEFAULT 1"
+        )
         cur.execute(f"""
             CREATE TABLE IF NOT EXISTS chunks (
                 chunk_id BIGSERIAL PRIMARY KEY,
                 doc_id BIGINT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
                 chunk_index INTEGER NOT NULL,
+                code_block_index INTEGER,
                 heading_path TEXT NOT NULL,
                 content TEXT NOT NULL,
                 content_hash TEXT NOT NULL,
@@ -67,6 +73,7 @@ def ensure_tables(conn: psycopg.Connection[Any], embedding_model: str, dimension
                 UNIQUE (doc_id, chunk_index)
             )
         """)
+        cur.execute("ALTER TABLE chunks ADD COLUMN IF NOT EXISTS code_block_index INTEGER")
         cur.execute(
             "SELECT format_type(a.atttypid, a.atttypmod) "
             "FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid "
