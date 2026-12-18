@@ -9,7 +9,7 @@
 - `docs/PROJECT_SUMMARY.md`：项目宪法，所有已定决策。与它冲突时以它为准。
 - `docs/ARCHITECTURE.md`：分层、目录、里程碑（M0–M8，每个里程碑的步骤与门禁）、待定项。
 - `docs/HARNESS.md`：开发约定，与编码工具无关：协作规则、每个里程碑的循环、踩坑记录。动手前必读。
-- `docs/DECISIONS.md`：决策记录，每个方向性决定的理由和讨论过程。想知道"为什么这么定"时查它；有新决策时当场在这里追加。
+- `docs/DECISIONS.md`：决策记录，每个方向性决定的背景、理由和讨论过程。想知道"为什么这么定"时查它；有新决策时当场在这里追加，写明发生的背景。
 
 换用其他 AI 编码工具（Codex、Claude Code 等）时入口相同：本文件是统一入口，`CLAUDE.md` 只负责把本文件和 `docs/HARNESS.md` 导入 Claude Code。
 
@@ -31,8 +31,8 @@ make run          # 本地启动后端，地址 http://127.0.0.1:8000
 ```
 yuque_docs/                 语雀导出的笔记，可信源之一，只读
 project_docs/               GitHub 自建项目档案，可信源之二，脚本生成初稿 + 人工补写，不入 git
-HARNESS.md                  开发约定：协作规则、里程碑循环、踩坑记录（给所有 AI 编码工具）
-DECISIONS.md                决策记录：每个方向性决定的理由与讨论过程
+docs/HARNESS.md              开发约定：协作规则、里程碑循环、踩坑记录（给所有 AI 编码工具）
+docs/DECISIONS.md            决策记录：每个方向性决定的背景、理由与讨论过程
 CLAUDE.md                   仅为 Claude Code 存在：导入 AGENTS.md 与 HARNESS.md
 backend/                    后端与 AI，同一个 Python 项目（uv 管理，Python 3.12）
   pyproject.toml            依赖和全部工具配置都在这一个文件里

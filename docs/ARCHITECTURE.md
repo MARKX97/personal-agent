@@ -84,7 +84,7 @@ personal-knowledge-agent/
 ├── AGENTS.md                   给 AI 看的知识地图（M0 产出），所有编码工具的统一入口
 ├── docs/HARNESS.md                  开发约定：协作规则、里程碑循环、踩坑记录（给所有 AI 编码工具）
 ├── CLAUDE.md                   仅为 Claude Code 存在：导入 AGENTS.md 与 HARNESS.md
-├── docs/DECISIONS.md                决策记录：每个方向性决定的理由与讨论过程
+├── docs/DECISIONS.md                决策记录：每个方向性决定的背景、理由与讨论过程
 ├── docker-compose.yml          PostgreSQL(pgvector) + 应用
 ├── Makefile                    统一命令入口
 ├── backend/                    后端与 AI：一个 Python 项目
